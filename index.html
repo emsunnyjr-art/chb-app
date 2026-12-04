@@ -640,32 +640,54 @@ async function syncNow() {
     else render();
   }
 }
-function vLogin(msg = "") {
+function vLogin(msg = "", mode = "in") {
   nav();
-  $("#app").innerHTML = `<div class="card"><h2>Sign in</h2>
-    <p class="mut">Sign in so records are shared between phones and backed up online.</p>
-    <label>Email</label><input id="le" type="email" autocomplete="username">
-    <label>Password</label><input id="lp" type="password" autocomplete="current-password">
-    <div class="row"><button class="btn" id="lin">Sign in</button><button class="btn sec" id="lup">Create account</button></div>
-    <p class="mut" id="lmsg">${esc(msg)}</p>
-    <button class="btn sec" id="loff">Use without signing in (this phone only)</button></div>`;
-  const go = async up => {
+  const up = mode === "up";
+  $("#app").innerHTML = `<div class="card">
+    <div class="chips" style="margin-bottom:10px"><span class="chip ${up ? "" : "on"}" data-mode="in">Sign in</span><span class="chip ${up ? "on" : ""}" data-mode="up">Create account</span></div>
+    <h2>${up ? "Create your account" : "Sign in"}</h2>
+    <p class="mut">${up ? "Use an email the owner has approved. Choose a password of at least 6 characters." : "Sign in so records are shared between phones and backed up online."}</p>
+    <label for="le">Email</label><input id="le" type="email" inputmode="email" autocapitalize="none" autocorrect="off" autocomplete="${up ? "email" : "username"}">
+    <label for="lp">Password (6 or more characters)</label><input id="lp" type="password" autocomplete="${up ? "new-password" : "current-password"}">
+    <button class="btn" id="${up ? "lup" : "lin"}" type="button" style="width:100%">${up ? "Create account" : "Sign in"}</button>
+    <div id="lmsg" class="card" style="margin:10px 0 0;padding:10px;${msg ? "" : "display:none"}">${esc(msg)}</div>
+    <button class="btn sec" id="loff" type="button" style="width:100%;margin-top:16px">Use without signing in (this phone only)</button></div>`;
+  const say = (t, cls = "") => { const m = $("#lmsg"); m.style.display = ""; m.className = "card " + cls; m.textContent = t; m.scrollIntoView({ block: "nearest" }); };
+  document.querySelectorAll("[data-mode]").forEach(c => c.onclick = () => vLogin("", c.dataset.mode));
+  const go = async btn => {
     const email = $("#le").value.trim(), password = $("#lp").value;
-    if (!email || password.length < 6) return ($("#lmsg").textContent = "Enter your email and a password of 6 or more characters.");
-    $("#lmsg").textContent = "Please wait…";
-    const { data, error } = up ? await SB.auth.signUp({ email, password }) : await SB.auth.signInWithPassword({ email, password });
-    if (error) return ($("#lmsg").textContent = error.message);
-    if (up && !data.session) return ($("#lmsg").textContent = "Check your email to confirm, then sign in. The owner must also add your email before you can see records.");
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return say("Type a full email address.", "bad");
+    if (password.length < 6) return say("The password needs at least 6 characters.", "bad");
+    if (!SB) return say("Could not reach the online service. Check your internet, then reload the page.", "bad");
+    btn.disabled = true; const label = btn.textContent; btn.textContent = "Please wait…"; say("Contacting server…");
+    try {
+      const redirect = location.href.split("#")[0].split("?")[0];
+      const { data, error } = up
+        ? await SB.auth.signUp({ email, password, options: { emailRedirectTo: redirect } })
+        : await SB.auth.signInWithPassword({ email, password });
+      if (error) {
+        const m = /confirm/i.test(error.message) ? "Your email is not confirmed yet. Open the email from Supabase and tap the link, then sign in."
+          : /invalid login/i.test(error.message) ? "Wrong email or password. If you have no account yet, tap Create account above."
+          : /registered/i.test(error.message) ? "This email already has an account. Tap Sign in above." : error.message;
+        return say(m, "bad");
+      }
+      if (up && !data.session) return say("Account created. Open the email from Supabase (check spam too) and tap the confirm link. Then come back here and sign in.", "ok");
+      say("Signed in.", "ok");
+    } catch (e) {
+      say("Could not reach the server: " + (e.message || e) + ". Check your internet and try again.", "bad");
+    } finally { btn.disabled = false; btn.textContent = label; }
   };
-  $("#lin").onclick = () => go(false); $("#lup").onclick = () => go(true);
+  const b = $(up ? "#lup" : "#lin"); b.onclick = () => go(b);
+  $("#lp").onkeydown = e => { if (e.key === "Enter") go(b); };
   $("#loff").onclick = () => { sessionStorage.setItem("chb_offline", "1"); render(); };
 }
 async function initCloud() {
+  if (SB_URL.startsWith("https://") && typeof supabase === "undefined") { syncStatus("Offline – saved on phone", "warn"); return render(); }
   if (!cloudOn()) { syncStatus("This phone only"); return render(); }
   SB = supabase.createClient(SB_URL, SB_KEY);
   SB.auth.onAuthStateChange((ev, session) => {
     const was = USER?.id; USER = session?.user || null;
-    if (USER && USER.id !== was) { syncStatus("Syncing…"); render(); syncNow(); }
+    if (USER && USER.id !== was) { syncStatus("Syncing…"); setTimeout(() => { render(); syncNow(); }, 0); }
     if (!USER) { syncStatus("Not signed in", "warn"); }
   });
   const { data } = await SB.auth.getSession();
