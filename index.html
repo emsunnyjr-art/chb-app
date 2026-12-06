@@ -237,7 +237,7 @@ function vProd() {
   <div class="card"><h2>Record a batch</h2>
     <div class="row"><div><label>Date</label><input type="date" id="pd" value="${VIEW_DATE}"></div>
     <div><label>Block size</label><select id="ps">${SIZES.map(s => `<option value="${s}">${s} inch</option>`).join("")}</select></div></div>
-    <div class="row"><div><label>Cement bags used</label><input id="pb" type="number" inputmode="decimal" step="0.5" min="0" placeholder="e.g. 3.5"></div>
+    <div class="row"><div><label>Cement bags used</label><input id="pb" type="number" inputmode="decimal" step="any" min="0" placeholder="e.g. 3.5"></div>
     <div id="pqWrap"><label>Blocks produced</label><input id="pq" type="number" inputmode="numeric" min="0" placeholder="e.g. 480"></div></div>
     <div class="row"><div><label>Pay rate per piece (₱)</label><input id="pr" type="number" inputmode="decimal" step="0.05" min="0"></div><div></div></div>
     <p class="mut" id="ppb"></p>
@@ -480,15 +480,15 @@ function vMat() {
     <p class="mut">Enter what is on site at the start of this day. All batches from this date on are counted against it, plus any deliveries that arrive after. ${ps.length ? "Starting a new count closes the current one." : ""}</p>
     <label>Date</label><input type="date" id="bd" value="${today()}">
     <div class="row"><div><label>Material on site</label><select id="bt">${aggTypes.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join("")}</select></div>
-      <div><label>Truckloads</label><input id="bq" type="number" inputmode="decimal" min="0" step="0.5" placeholder="e.g. 1.5"></div></div>
+      <div><label>Truckloads</label><input id="bq" type="number" inputmode="decimal" min="0" step="any" placeholder="e.g. 1.5"></div></div>
     <label>Load size based on</label><select id="bk">${trucks.map(t => `<option value="${t.id}">${esc(t.name)}${num(t.m3) ? ` (${t.m3} m³)` : ""}</option>`).join("")}<option value="">(unknown)</option></select>
-    <label>Cement bags on hand</label><input id="bc" type="number" inputmode="decimal" min="0" step="0.5" placeholder="e.g. 4.5">
+    <label>Cement bags on hand</label><input id="bc" type="number" inputmode="decimal" min="0" step="any" placeholder="e.g. 4.5">
     <button class="btn" id="bsave">Save beginning stock</button></details></div>`;
   $("#app").innerHTML = `
   <div class="card"><h2>Materials received</h2>
     ${types.length ? `<div class="row"><div><label>Date</label><input type="date" id="md" value="${VIEW_DATE}"></div>
     <div><label>Material</label><select id="mt">${types.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join("")}</select></div></div>
-    <div class="row"><div><label>Quantity</label><input id="mq" type="number" inputmode="decimal" min="0" step="0.5" placeholder="e.g. 1"></div>
+    <div class="row"><div><label>Quantity</label><input id="mq" type="number" inputmode="decimal" min="0" step="any" placeholder="e.g. 1"></div>
     <div><label>Unit</label><input id="mu" list="unitList"><datalist id="unitList"><option>truckload</option><option>m³</option><option>bags</option><option>sacks</option></datalist></div></div>
     <label>Truck</label><select id="mk"><option value="">(none / other)</option>${trucks.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join("")}</select>
     <p class="mut" id="mkh"></p>
@@ -508,7 +508,7 @@ function vMat() {
   </div>
   <div class="card"><h2>Trucks</h2><p class="mut">A truckload is a different size for each truck. Enter about how many m³ each truck carries per load. Then the app can compare blocks per m³ across trucks. Leave it blank if you don't know.</p>
     ${DB.trucks.map(t => `<div class="item" style="align-items:center;flex-wrap:wrap"><input value="${esc(t.name)}" data-trname="${t.id}" style="flex:1 1 100%" aria-label="Truck name">
-      <input type="number" inputmode="decimal" min="0" step="0.5" value="${t.m3 ?? ""}" placeholder="m³ per load" data-trm3="${t.id}" style="flex:1 1 120px" aria-label="Cubic meters per load">
+      <input type="number" inputmode="decimal" min="0" step="any" value="${t.m3 ?? ""}" placeholder="m³ per load" data-trm3="${t.id}" style="flex:1 1 120px" aria-label="Cubic meters per load">
       <button class="btn sec sm" data-trsave="${t.id}">Save</button><button class="btn sec sm" data-trhide="${t.id}">${t.hidden ? "Show" : "Hide"}</button></div>`).join("")}
     <div class="row" style="margin-top:8px"><div><input id="trn" placeholder="New truck"></div><div><input id="trm" type="number" inputmode="decimal" min="0" placeholder="m³ per load"></div><div style="flex:0 0 auto"><button class="btn sm" id="tradd">Add</button></div></div>
     <p class="mut">Changing a size here doesn't change deliveries already saved.</p>
@@ -525,12 +525,12 @@ function vMat() {
     if (busy(e.target)) return;
     const date = $("#bd").value || today(), q = num($("#bq").value), c = $("#bc").value;
     if (q <= 0 && c === "") return fail(e.target, "Enter truckloads or cement bags");
-    if (piles().some(p => p.start === date) && q > 0 && !confirm("A beginning stock already exists on this date. Add this to it?")) return;
     const tk = DB.trucks.find(t => t.id === $("#bk").value);
     if (q > 0) DB.matDeliveries.push({ id: uid(), ts: Date.now(), date, opening: true, typeId: $("#bt").value, qty: q, unit: "truckload",
       truckId: tk?.id, truck: tk?.name || "", m3: tk && num(tk.m3) ? r2(q * num(tk.m3)) : null, note: "Beginning stock" });
     if (c !== "") { const ct = DB.matTypes.find(t => t.cement); if (ct) DB.matDeliveries.push({ id: uid(), ts: Date.now(), date, opening: true, typeId: ct.id, qty: num(c), unit: "bags", note: "Beginning stock" }); }
     save(); toast("Beginning stock saved"); vMat();
+    const ok = document.createElement("div"); ok.className = "saved"; ok.textContent = "✓ Saved. Add another material for the same date if there is more on site."; $("#bsave").after(ok); $("#bsave").closest("details").open = true; $("#bsave").scrollIntoView({ block: "center" });
   };
   if ($("#msave")) $("#msave").onclick = e => {
     if (busy(e.target)) return;
@@ -538,6 +538,8 @@ function vMat() {
     DB.matDeliveries.push({ id: uid(), ts: Date.now(), date: $("#md").value || today(), typeId: $("#mt").value, qty, unit: $("#mu").value.trim(),
       ...truckInfo(qty), supplier: $("#ms").value.trim(), cost: num($("#mc").value), note: $("#mn").value.trim() });
     save(); toast("Delivery saved"); vMat();
+    const ok = document.createElement("div"); ok.className = "saved"; const last = DB.matDeliveries[DB.matDeliveries.length - 1];
+    ok.textContent = `✓ Saved: ${qtyf(last.qty)} ${last.unit} ${mtName(last.typeId)} on ${fmtDate(last.date)}. It is in Recent deliveries.`; $("#msave").after(ok);
   };
   document.querySelectorAll("[data-mtsave]").forEach(b => b.onclick = () => { const t = DB.matTypes.find(x => x.id === b.dataset.mtsave);
     const n = document.querySelector(`[data-mtname="${t.id}"]`).value.trim(); if (!n) return toast("Name can't be empty");
