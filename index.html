@@ -483,7 +483,8 @@ function vMat() {
       <div><label>Truckloads</label><input id="bq" type="number" inputmode="decimal" min="0" step="any" placeholder="e.g. 1.5"></div></div>
     <label>Load size based on</label><select id="bk">${trucks.map(t => `<option value="${t.id}">${esc(t.name)}${num(t.m3) ? ` (${t.m3} m³)` : ""}</option>`).join("")}<option value="">(unknown)</option></select>
     <label>Cement bags on hand</label><input id="bc" type="number" inputmode="decimal" min="0" step="any" placeholder="e.g. 4.5">
-    <button class="btn" id="bsave">Save beginning stock</button></details></div>`;
+    <button class="btn" id="bsave" style="width:100%">Add to beginning stock</button>
+    <div id="btot" style="margin-top:10px"></div></details></div>`;
   $("#app").innerHTML = `
   ${stockCardHTML()}
   <div class="card"><h2>Record a delivery</h2>
@@ -510,6 +511,13 @@ function vMat() {
     $("#mkh").innerHTML = !t ? "" : num(t.m3) ? `1 load of this truck ≈ ${t.m3} m³` : `<span class="ph">load size not set</span> Set it in Settings.`; };
   if ($("#mt")) { $("#mt").onchange = setUnit; setUnit(); $("#mk").onchange = truckHint; }
   if ($("#bk")) { const bt = DB.trucks.find(t => t.id === "tr_ibeam" && !t.hidden); if (bt) $("#bk").value = bt.id; }
+  const begTotal = () => { const d = $("#bd").value; const list = DB.matDeliveries.filter(m => m.opening && m.date === d);
+    if (!list.length) return ($("#btot").innerHTML = "");
+    const ag = list.filter(m => !isCement(m.typeId)), ce = list.filter(m => isCement(m.typeId)), M = m3Of(ag);
+    $("#btot").innerHTML = `<div class="saved" style="font-weight:500"><b>Beginning stock on ${fmtDate(d)}</b>
+      ${list.map(m => `<div>${qtyf(m.qty)} ${esc(m.unit || "")} ${esc(mtName(m.typeId))}</div>`).join("")}
+      <div style="margin-top:4px"><b>Total: ${qtyf(loadsOf(ag))} truckloads${M.known && M.m3 ? ` (${qtyf(M.m3)} m³)` : ""} · ${qtyf(sumQ(ce))} cement bags</b></div></div>`; };
+  if ($("#bd")) { $("#bd").onchange = begTotal; const ps0 = piles(); if (ps0.length) $("#bd").value = ps0[ps0.length - 1].start; begTotal(); }
   if ($("#bsave")) $("#bsave").onclick = e => {
     if (busy(e.target)) return;
     const date = $("#bd").value || today(), q = num($("#bq").value), c = $("#bc").value;
@@ -519,7 +527,7 @@ function vMat() {
       truckId: tk?.id, truck: tk?.name || "", m3: tk && num(tk.m3) ? r2(q * num(tk.m3)) : null, note: "Beginning stock" });
     if (c !== "") { const ct = DB.matTypes.find(t => t.cement); if (ct) DB.matDeliveries.push({ id: uid(), ts: Date.now(), date, opening: true, typeId: ct.id, qty: num(c), unit: "bags", note: "Beginning stock" }); }
     save(); toast("Beginning stock saved"); vMat();
-    const ok = document.createElement("div"); ok.className = "saved"; ok.textContent = "✓ Saved. Add another material for the same date if there is more on site."; $("#bsave").after(ok); $("#bsave").closest("details").open = true; $("#bsave").scrollIntoView({ block: "center" });
+    $("#bd").value = date; begTotal(); const ok = document.createElement("div"); ok.className = "saved"; ok.textContent = "✓ Added. Add the next material for the same date, or you're done."; $("#bsave").after(ok); $("#bsave").closest("details").open = true; $("#bsave").scrollIntoView({ block: "center" });
   };
   if ($("#msave")) $("#msave").onclick = e => {
     if (busy(e.target)) return;
