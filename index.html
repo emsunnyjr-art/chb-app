@@ -433,24 +433,24 @@ function stockCardHTML() {
   const ps = piles(), cur = ps[ps.length - 1], c = cementStock();
   const done = ps.slice(0, -1).filter(p => p.loads && p.blocks);
   const avg = done.length ? sumQ(done, "blocks") / sumQ(done, "loads") : 0;
-  const curHTML = cur ? `<h3>Sand & aggregates since ${fmtDate(cur.start)}</h3>
-    ${cur.items.map(m => `<div class="mut">${m.opening ? "Beginning stock" : fmtDate(m.date)} · ${qtyf(m.qty)} ${esc(m.unit || "")} ${esc(mtName(m.typeId))}${m.m3 ? ` (${qtyf(m.m3)} m³)` : ""}</div>`).join("")}
-    <div class="kpis" style="margin-top:8px">
-      <div class="kpi"><b>${qtyf(cur.loads)}</b><span>truckloads in this count${cur.known && cur.m3 ? ` (${qtyf(cur.m3)} m³)` : ""}</span></div>
-      <div class="kpi"><b>${qtyf(cur.blocks)}</b><span>CHB made from it so far</span></div>
-      <div class="kpi"><b>${cur.loads ? qtyf(cur.blocks / cur.loads) : "–"}</b><span>CHB per load so far</span></div>
-      <div class="kpi"><b>${qtyf(cur.bags)}</b><span>cement bags used</span></div>
-      <div class="kpi"><b>${peso(cur.loads * price("agg"))}</b><span>value of this pile at ${peso(price("agg"))}/load</span></div>
-      ${avg && cur.loads ? `<div class="kpi"><b>${qtyf(Math.max(0, cur.loads - cur.blocks / avg))}</b><span>loads left (estimate from past counts: ${qtyf(avg)} CHB/load)</span></div>` : ""}
-    </div>` : `<p class="mut">No beginning stock yet. Add it in the Materials tab so every batch is counted against the pile.</p>`;
-  return `<div class="card"><h2>Stock on site</h2>${curHTML}
-    <h3>Cement${c.since ? ` since ${fmtDate(c.since)}` : ""}</h3>
-    <div class="kpis"><div class="kpi"><b>${qtyf(c.opening)}</b><span>beginning bags</span></div><div class="kpi"><b>${qtyf(c.received)}</b><span>bags received</span></div>
-      <div class="kpi"><b>${qtyf(c.used)}</b><span>bags used</span></div><div class="kpi"><b class="${c.onHand < 0 ? "bad" : ""}">${qtyf(c.onHand)}</b><span>bags on hand</span></div>
-      <div class="kpi"><b>${peso(Math.max(0, c.onHand) * price("cement"))}</b><span>cement on hand at ${peso(price("cement"))}/bag</span></div>
-      <div class="kpi"><b>${peso(c.used * price("cement"))}</b><span>cement used</span></div>
-      ${cur && cur.blocks ? `<div class="kpi"><b>${peso(cur.bags * price("cement") / cur.blocks)}</b><span>cement cost per CHB</span></div>` : ""}</div>
-    <p class="mut">Values use ${peso(price("agg"))} per truckload and ${peso(price("cement"))} per cement bag. Change them in Settings.</p></div>`;
+  if (!cur && !c.since) return `<div class="card"><h2>Stock on site</h2><p class="mut">No beginning stock yet. Set it in the Materials tab.</p></div>`;
+  const more = [
+    cur ? `<b>Pile since ${fmtDate(cur.start)}</b>` : "",
+    ...(cur ? cur.items.map(m => `${m.opening ? "Beginning" : fmtDate(m.date)} · ${qtyf(m.qty)} ${esc(m.unit || "")} ${esc(mtName(m.typeId))}`) : []),
+    cur && cur.known && cur.m3 ? `${qtyf(cur.m3)} m³ in total` : "",
+    cur ? `Pile value ${peso(cur.loads * price("agg"))} (${peso(price("agg"))}/load)` : "",
+    avg && cur ? `About ${qtyf(Math.max(0, cur.loads - cur.blocks / avg))} loads left (past average ${qtyf(avg)} CHB/load)` : "",
+    `<b>Cement${c.since ? " since " + fmtDate(c.since) : ""}</b>`,
+    `Beginning ${qtyf(c.opening)} + received ${qtyf(c.received)} − used ${qtyf(c.used)} bags`,
+    `On hand worth ${peso(Math.max(0, c.onHand) * price("cement"))} · used ${peso(c.used * price("cement"))}`,
+    cur && cur.blocks ? `Cement cost per CHB ${peso(cur.bags * price("cement") / cur.blocks)}` : ""
+  ].filter(Boolean).map(x => `<div class="mut">${x}</div>`).join("");
+  return `<div class="card"><h2>Stock on site</h2><div class="kpis">
+    <div class="kpi"><b>${cur ? qtyf(cur.loads) : "–"}</b><span>truckloads in pile</span></div>
+    <div class="kpi"><b>${cur ? qtyf(cur.blocks) : "–"}</b><span>CHB made from it</span></div>
+    <div class="kpi"><b>${cur && cur.loads ? qtyf(cur.blocks / cur.loads) : "–"}</b><span>CHB per load</span></div>
+    <div class="kpi"><b class="${c.onHand < 0 ? "bad" : ""}">${qtyf(c.onHand)}</b><span>cement bags on hand</span></div></div>
+    <details style="margin-top:8px"><summary class="mut">Details</summary>${more}</details></div>`;
 }
 
 /* ---------- MATERIALS RECEIVED ---------- */
@@ -476,7 +476,7 @@ function vMat() {
   const pastRows = ps.length > 1 ? `<h3>Finished counts</h3><div class="scroll"><table class="tbl"><tr><th>From – to</th><th class="num">Loads</th><th class="num">CHB</th><th class="num">Per load</th><th class="num">Bags</th></tr>
     ${ps.slice(0, -1).reverse().map(p => `<tr><td>${fmtDate(p.start)} – ${fmtDate(addDays(p.end, -1))}</td><td class="num">${qtyf(p.loads)}</td><td class="num">${qtyf(p.blocks)}</td><td class="num">${p.loads ? qtyf(p.blocks / p.loads) : "–"}</td><td class="num">${qtyf(p.bags)}</td></tr>`).join("")}</table></div>` : "";
   const aggTypes = types.filter(t => !t.cement);
-  const begin = `<div class="card"><details ${ps.length ? "" : "open"}><summary><b>${ps.length ? "Start a new count (pile used up)" : "Set beginning stock"}</b></summary>
+  const begin = `<div class="card"><details ${ps.length ? "" : "open"}><summary><b>${ps.length ? "Beginning stock / start a new count" : "Set beginning stock"}</b></summary>
     <p class="mut">Enter what is on site at the start of this day. All batches from this date on are counted against it, plus any deliveries that arrive after. ${ps.length ? "Starting a new count closes the current one." : ""}</p>
     <label>Date</label><input type="date" id="bd" value="${today()}">
     <div class="row"><div><label>Material on site</label><select id="bt">${aggTypes.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join("")}</select></div>
@@ -485,40 +485,29 @@ function vMat() {
     <label>Cement bags on hand</label><input id="bc" type="number" inputmode="decimal" min="0" step="any" placeholder="e.g. 4.5">
     <button class="btn" id="bsave">Save beginning stock</button></details></div>`;
   $("#app").innerHTML = `
-  <div class="card"><h2>Materials received</h2>
+  ${stockCardHTML()}
+  <div class="card"><h2>Record a delivery</h2>
     ${types.length ? `<div class="row"><div><label>Date</label><input type="date" id="md" value="${VIEW_DATE}"></div>
     <div><label>Material</label><select id="mt">${types.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join("")}</select></div></div>
-    <div class="row"><div><label>Quantity</label><input id="mq" type="number" inputmode="decimal" min="0" step="any" placeholder="e.g. 1"></div>
-    <div><label>Unit</label><input id="mu" list="unitList"><datalist id="unitList"><option>truckload</option><option>m³</option><option>bags</option><option>sacks</option></datalist></div></div>
-    <label>Truck</label><select id="mk"><option value="">(none / other)</option>${trucks.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join("")}</select>
+    <div class="row"><div><label>Quantity <span id="mul" class="mut"></span></label><input id="mq" type="number" inputmode="decimal" min="0" step="any" placeholder="e.g. 1"></div>
+    <div><label>Truck</label><select id="mk"><option value="">None / other</option>${trucks.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join("")}</select></div></div>
     <p class="mut" id="mkh"></p>
-    <div class="row"><div><label>Supplier (optional)</label><input id="ms"></div><div><label>Cost ₱ (optional)</label><input id="mc" type="number" inputmode="decimal" min="0"></div></div>
-    <label>Note (optional)</label><input id="mn" placeholder="plate no., driver, DR no.">
-    <button class="btn" id="msave">Save delivery</button>` : `<p class="mut">Add a material type below first.</p>`}
+    <details><summary class="mut">More (cost, supplier, note)</summary>
+      <div class="row"><div><label>Cost ₱</label><input id="mc" type="number" inputmode="decimal" min="0"></div><div><label>Supplier</label><input id="ms"></div></div>
+      <div class="row"><div><label>Unit</label><input id="mu" list="unitList"><datalist id="unitList"><option>truckload</option><option>m³</option><option>bags</option></datalist></div><div><label>Note</label><input id="mn" placeholder="plate no., DR no."></div></div>
+    </details>
+    <button class="btn" id="msave" style="width:100%">Save delivery</button>` : `<p class="mut">Add a material type in Settings first.</p>`}
   </div>
-  ${stockCardHTML()}
+  <div class="card"><h2>Recent deliveries</h2>${recent.length ? recent.slice(0, 5).map(matItem).join("") + (recent.length > 5 ? `<details><summary class="mut">Show ${recent.length - 5} more</summary>${recent.slice(5).map(matItem).join("")}</details>` : "") : `<p class="mut">None yet.</p>`}</div>
+  <div class="card"><details><summary><b>CHB per delivery</b></summary><p class="mut">Batches from a delivery's date until the next delivery count as coming from it.</p>${yieldRows || `<p class="mut">Nothing recorded yet.</p>`}${pastRows}</details></div>
   ${begin}
-  <div class="card"><h2>CHB per delivery</h2><p class="mut">All batches from a delivery's date until the next delivery are counted as coming from that delivery.</p>${yieldRows || `<p class="mut">Nothing recorded yet.</p>`}${pastRows}</div>
-  <div class="card"><h2>Recent deliveries</h2>${recent.length ? recent.map(matItem).join("") : `<p class="mut">None yet.</p>`}</div>
-  <div class="card"><h2>Material types</h2><p class="mut">Rename, set the usual unit, or hide a type you no longer use. Sand and aggregates are counted by truckload.</p>
-    ${DB.matTypes.map(t => `<div class="item" style="align-items:center;flex-wrap:wrap"><input value="${esc(t.name)}" data-mtname="${t.id}" style="flex:1 1 100%" aria-label="Name">
-      <input value="${esc(t.unit || "")}" data-mtunit="${t.id}" list="unitList" style="flex:1 1 120px" aria-label="Unit">
-      <button class="btn sec sm" data-mtsave="${t.id}">Save</button><button class="btn sec sm" data-mthide="${t.id}">${t.hidden ? "Show" : "Hide"}</button></div>`).join("")}
-    <div class="row" style="margin-top:8px"><div><input id="mtn" placeholder="New material name"></div><div><input id="mtu" placeholder="unit" list="unitList" value="truckload"></div><div style="flex:0 0 auto"><button class="btn sm" id="mtadd">Add</button></div></div>
-  </div>
-  <div class="card"><h2>Trucks</h2><p class="mut">A truckload is a different size for each truck. Enter about how many m³ each truck carries per load. Then the app can compare blocks per m³ across trucks. Leave it blank if you don't know.</p>
-    ${DB.trucks.map(t => `<div class="item" style="align-items:center;flex-wrap:wrap"><input value="${esc(t.name)}" data-trname="${t.id}" style="flex:1 1 100%" aria-label="Truck name">
-      <input type="number" inputmode="decimal" min="0" step="any" value="${t.m3 ?? ""}" placeholder="m³ per load" data-trm3="${t.id}" style="flex:1 1 120px" aria-label="Cubic meters per load">
-      <button class="btn sec sm" data-trsave="${t.id}">Save</button><button class="btn sec sm" data-trhide="${t.id}">${t.hidden ? "Show" : "Hide"}</button></div>`).join("")}
-    <div class="row" style="margin-top:8px"><div><input id="trn" placeholder="New truck"></div><div><input id="trm" type="number" inputmode="decimal" min="0" placeholder="m³ per load"></div><div style="flex:0 0 auto"><button class="btn sm" id="tradd">Add</button></div></div>
-    <p class="mut">Changing a size here doesn't change deliveries already saved.</p>
-  </div>`;
-  const setUnit = () => { const t = DB.matTypes.find(x => x.id === $("#mt").value); if (t) $("#mu").value = t.unit || ""; };
+  <p class="mut" style="text-align:center">Material types, trucks and values are in Settings.</p>`;
+  const setUnit = () => { const t = DB.matTypes.find(x => x.id === $("#mt").value); if (t) { $("#mu").value = t.unit || ""; $("#mul").textContent = t.unit ? "(" + t.unit + ")" : ""; } };
   const truckInfo = qty => { const t = DB.trucks.find(x => x.id === $("#mk").value); if (!t) return { truck: "" };
     const loads = /truck/i.test($("#mu").value);
     return { truckId: t.id, truck: t.name, m3: loads && num(t.m3) ? r2(qty * num(t.m3)) : null }; };
   const truckHint = () => { const t = DB.trucks.find(x => x.id === $("#mk").value);
-    $("#mkh").innerHTML = !t ? "" : num(t.m3) ? `1 load of this truck ≈ ${t.m3} m³` : `<span class="ph">load size not set</span> Set it under Trucks below to compare loads from different trucks.`; };
+    $("#mkh").innerHTML = !t ? "" : num(t.m3) ? `1 load of this truck ≈ ${t.m3} m³` : `<span class="ph">load size not set</span> Set it in Settings.`; };
   if ($("#mt")) { $("#mt").onchange = setUnit; setUnit(); $("#mk").onchange = truckHint; }
   if ($("#bk")) { const bt = DB.trucks.find(t => t.id === "tr_ibeam" && !t.hidden); if (bt) $("#bk").value = bt.id; }
   if ($("#bsave")) $("#bsave").onclick = e => {
@@ -541,19 +530,6 @@ function vMat() {
     const ok = document.createElement("div"); ok.className = "saved"; const last = DB.matDeliveries[DB.matDeliveries.length - 1];
     ok.textContent = `✓ Saved: ${qtyf(last.qty)} ${last.unit} ${mtName(last.typeId)} on ${fmtDate(last.date)}. It is in Recent deliveries.`; $("#msave").after(ok);
   };
-  document.querySelectorAll("[data-mtsave]").forEach(b => b.onclick = () => { const t = DB.matTypes.find(x => x.id === b.dataset.mtsave);
-    const n = document.querySelector(`[data-mtname="${t.id}"]`).value.trim(); if (!n) return toast("Name can't be empty");
-    t.name = n; t.unit = document.querySelector(`[data-mtunit="${t.id}"]`).value.trim(); save(); toast("Saved"); vMat(); });
-  document.querySelectorAll("[data-mthide]").forEach(b => b.onclick = () => { const t = DB.matTypes.find(x => x.id === b.dataset.mthide); t.hidden = !t.hidden; save(); vMat(); });
-  document.querySelectorAll("[data-trsave]").forEach(b => b.onclick = () => { const t = DB.trucks.find(x => x.id === b.dataset.trsave);
-    const n = document.querySelector(`[data-trname="${t.id}"]`).value.trim(); if (!n) return toast("Name can't be empty");
-    const v = document.querySelector(`[data-trm3="${t.id}"]`).value; t.name = n; t.m3 = v === "" ? null : num(v); save(); toast("Saved"); vMat(); });
-  document.querySelectorAll("[data-trhide]").forEach(b => b.onclick = () => { const t = DB.trucks.find(x => x.id === b.dataset.trhide); t.hidden = !t.hidden; save(); vMat(); });
-  $("#tradd").onclick = () => { const n = $("#trn").value.trim(); if (!n) return toast("Type a truck name");
-    DB.trucks.push({ id: uid(), name: n, m3: $("#trm").value === "" ? null : num($("#trm").value) }); save(); vMat(); };
-  $("#mtadd").onclick = () => { const n = $("#mtn").value.trim(); if (!n) return toast("Type a name");
-    if (DB.matTypes.some(t => t.name.toLowerCase() === n.toLowerCase())) return toast("That material already exists");
-    DB.matTypes.push({ id: uid(), name: n, unit: $("#mtu").value.trim(), cement: /cement/i.test(n) }); save(); vMat(); };
   bindDeletes();
 }
 
@@ -735,6 +711,15 @@ function vSet() {
     <button class="btn" id="radd">Add rate</button>
     
   </div>
+  <div class="card"><details><summary><b>Material types</b></summary>
+    <label>Choose</label><select id="smt">${DB.matTypes.map(t => `<option value="${t.id}">${esc(t.name)}${t.hidden ? " (hidden)" : ""}</option>`).join("")}<option value="new">+ Add new material</option></select>
+    <div class="row"><div><label>Name</label><input id="smn"></div><div><label>Unit</label><input id="smu" list="sUnits"><datalist id="sUnits"><option>truckload</option><option>m³</option><option>bags</option></datalist></div></div>
+    <div class="row"><button class="btn" id="smsave">Save</button><button class="btn sec" id="smhide"></button></div></details></div>
+  <div class="card"><details><summary><b>Trucks</b></summary>
+    <label>Choose</label><select id="str">${DB.trucks.map(t => `<option value="${t.id}">${esc(t.name)}${t.hidden ? " (hidden)" : ""}</option>`).join("")}<option value="new">+ Add new truck</option></select>
+    <div class="row"><div><label>Name</label><input id="strn"></div><div><label>m³ per full load</label><input id="strm" type="number" inputmode="decimal" min="0" step="any"></div></div>
+    <div class="row"><button class="btn" id="strsave">Save</button><button class="btn sec" id="strhide"></button></div>
+    <p class="mut">Changing a size doesn't change deliveries already saved.</p></details></div>
   <div class="card"><h2>Inventory values</h2>
     <div class="row"><div><label>₱ per truckload (sand & aggregates)</label><input id="vagg" type="number" inputmode="decimal" min="0" value="${price("agg")}"></div>
     <div><label>₱ per bag of cement</label><input id="vcem" type="number" inputmode="decimal" min="0" value="${price("cement")}"></div></div>
@@ -752,6 +737,19 @@ function vSet() {
   if ($("#snow")) $("#snow").onclick = () => syncNow();
   if ($("#sout")) $("#sout").onclick = async () => { if (!confirm("Sign out? Records stay on this phone and upload again when you sign back in.")) return; await SB.auth.signOut(); USER = null; vLogin(); };
   if ($("#sin")) $("#sin").onclick = () => vLogin();
+  const fillMt = () => { const t = DB.matTypes.find(x => x.id === $("#smt").value); $("#smn").value = t?.name || ""; $("#smu").value = t ? t.unit || "" : "truckload";
+    $("#smhide").style.display = t ? "" : "none"; if (t) $("#smhide").textContent = t.hidden ? "Show in lists" : "Hide from lists"; };
+  const fillTr = () => { const t = DB.trucks.find(x => x.id === $("#str").value); $("#strn").value = t?.name || ""; $("#strm").value = t?.m3 ?? "";
+    $("#strhide").style.display = t ? "" : "none"; if (t) $("#strhide").textContent = t.hidden ? "Show in lists" : "Hide from lists"; };
+  $("#smt").onchange = fillMt; fillMt(); $("#str").onchange = fillTr; fillTr();
+  const reopen = sel => { vSet(); const d = $(sel).closest("details"); d.open = true; };
+  $("#smsave").onclick = e => { const n = $("#smn").value.trim(); if (!n) return fail(e.target, "Type a name"); let t = DB.matTypes.find(x => x.id === $("#smt").value);
+    if (!t) { if (DB.matTypes.some(x => x.name.toLowerCase() === n.toLowerCase())) return fail(e.target, "That material already exists"); DB.matTypes.push(t = { id: uid(), cement: /cement/i.test(n) }); }
+    t.name = n; t.unit = $("#smu").value.trim(); save(); toast("Saved"); reopen("#smt"); $("#smt").value = t.id; fillMt(); };
+  $("#smhide").onclick = () => { const t = DB.matTypes.find(x => x.id === $("#smt").value); t.hidden = !t.hidden; save(); reopen("#smt"); $("#smt").value = t.id; fillMt(); };
+  $("#strsave").onclick = e => { const n = $("#strn").value.trim(); if (!n) return fail(e.target, "Type a truck name"); let t = DB.trucks.find(x => x.id === $("#str").value);
+    if (!t) DB.trucks.push(t = { id: uid() }); t.name = n; t.m3 = $("#strm").value === "" ? null : num($("#strm").value); save(); toast("Saved"); reopen("#str"); $("#str").value = t.id; fillTr(); };
+  $("#strhide").onclick = () => { const t = DB.trucks.find(x => x.id === $("#str").value); t.hidden = !t.hidden; save(); reopen("#str"); $("#str").value = t.id; fillTr(); };
   $("#vsave").onclick = () => { [["agg", "#vagg"], ["cement", "#vcem"]].forEach(([id, sel]) => { let p = DB.prices.find(x => x.id === id);
       if (!p) DB.prices.push(p = { id }); p.value = num($(sel).value); }); save(); toast("Values saved"); vSet(); };
   $("#radd").onclick = () => { const rate = num($("#rr").value); const from = $("#rf").value; if (!$("#rr").value || !from) return toast("Enter rate and start date");
