@@ -40,6 +40,9 @@ textarea{min-height:60px}
 .item:last-child{border-bottom:0}
 #toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#222;color:#fff;padding:10px 16px;border-radius:20px;font-size:14px;opacity:0;transition:.2s;pointer-events:none;z-index:9}
 #toast.show{opacity:1}
+.ferr{margin-top:8px;padding:10px;border-radius:8px;background:#fde8e6;color:#8a1c12;font-weight:600}
+.saved{margin-top:8px;padding:10px;border-radius:8px;background:#e3f5ea;color:#0d5c2c;font-weight:600}
+.need{outline:2px solid var(--bad);border-radius:10px;padding:4px}
 .sync{font-size:12px;font-weight:500;color:var(--mut);margin-left:6px}.sync.ok{color:var(--ok)}.sync.warn{color:var(--warn)}
 #refreshBar{padding:0 16px 8px}
 .share{display:flex;align-items:center;gap:8px;margin-top:6px}.share span{flex:1}.share input{width:110px;flex:0 0 110px}
@@ -83,6 +86,15 @@ function defaults() {
       { id: "mt_white", def: true, name: "White Sand", unit: "truckload" },
       { id: "mt_pozz", def: true, name: "Pozzolanic", unit: "truckload" },
       { id: "mt_cement", def: true, name: "Cement", unit: "bags", cement: true }
+    ],
+    // Values used for inventory: ₱ per truckload of aggregates and ₱ per bag of cement (owner's figures).
+    prices: [{ id: "agg", def: true, value: 32000 }, { id: "cement", def: true, value: 210 }],
+    // A truckload's size depends on the truck. m3 = cubic meters per full load (blank until known).
+    trucks: [
+      { id: "tr_ibeam", def: true, name: "Double I-beam truck", m3: 45 },
+      { id: "tr_10w", def: true, name: "10-wheeler dump truck", m3: null },
+      { id: "tr_6w", def: true, name: "6-wheeler dump truck", m3: null },
+      { id: "tr_mini", def: true, name: "Mini dump / Elf", m3: null }
     ]
   };
 }
@@ -90,6 +102,7 @@ function uid() { return Date.now().toString(36) + Math.random().toString(36).sli
 let DB;
 try { DB = JSON.parse(localStorage.getItem(KEY)) || defaults(); } catch (e) { DB = defaults(); }
 DB = Object.assign(defaults(), DB);
+{ const ib = DB.trucks.find(t => t.id === "tr_ibeam"); if (ib && ib.m3 == null) ib.m3 = 45; } // owner: about 45 m³ per load
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(DB)); }
   catch (e) { toast("Could not save on this device. Export a backup now."); }
@@ -108,11 +121,16 @@ function addDays(d, n) { const t = new Date(d + "T00:00:00Z"); t.setUTCDate(t.ge
 function weekStart(d) { const t = new Date(d + "T00:00:00Z"); const wd = (t.getUTCDay() + 6) % 7; return addDays(d, -wd); }
 function fmtDate(d) { if (!d) return ""; const t = new Date(d + "T00:00:00Z"); return t.toLocaleDateString("en-PH", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" }); }
 const LEGACY_MAT_CATS = ["Cement", "Sand", "Gravel / screening"]; // older expense entries
-const TRUCKS = ["Double I-beam truck", "10-wheeler dump truck", "6-wheeler dump truck", "Mini dump / Elf"];
 function mtName(id) { const m = DB.matTypes.find(x => x.id === id); return m ? m.name : "(removed)"; }
 function isCement(id) { return !!DB.matTypes.find(x => x.id === id)?.cement; }
 function wName(id) { const w = DB.workers.find(x => x.id === id); return w ? w.name : "(removed)"; }
-function toast(m) { const t = $("#toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("show"), 2200); }
+function fail(btn, m) {
+  toast(m);
+  let el = btn.nextElementSibling;
+  if (!el || !el.classList.contains("ferr")) { el = document.createElement("div"); el.className = "ferr"; btn.after(el); }
+  el.textContent = "⚠ " + m + " – not saved yet."; el.scrollIntoView({ block: "center", behavior: "smooth" });
+}
+function toast(m) { const t = $("#toast"); t.textContent = m; t.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove("show"), 3500); }
 function sizeLabel(k) { return k === "deliv" ? "Delivery loading" : k + "\" CHB"; }
 function rateFor(kind, date) {
   const list = DB.rates.filter(r => r.kind === kind && r.from <= date).sort((a, b) => a.from < b.from ? 1 : -1);
@@ -192,6 +210,7 @@ function vToday() {
     </div>
     <div class="row"><button class="btn" data-go="prod">+ Production</button><button class="btn sec" data-go="mat">+ Materials in</button><button class="btn sec" data-go="adv">+ Advance</button><button class="btn sec" data-go="exp">+ Expense</button><button class="btn sec" data-go="deliv">+ Delivery</button></div>
   </div>
+  ${stockCardHTML()}
   <div class="card"><h2>Batches</h2>${prod.length ? prod.map(prodItem).join("") : `<p class="mut">None recorded.</p>`}</div>
   ${mats.length ? `<div class="card"><h2>Materials received</h2>${mats.map(matItem).join("")}</div>` : ""}
   ${del.length ? `<div class="card"><h2>Deliveries</h2>${del.map(delivItem).join("")}</div>` : ""}
@@ -255,19 +274,22 @@ function vProd() {
   $("#pr").addEventListener("input", () => { rateTouched = true; perBag(); });
   $("#ps").addEventListener("change", () => { rateTouched = false; perBag(); });
   perBag();
-  $("#pk-prod").addEventListener("change", upd);
+  $("#pk-prod").addEventListener("change", () => { $("#pk-prod").classList.remove("need"); upd(); });
   ["pq", "pb", "ps", "pd"].forEach(id => $("#" + id).addEventListener("input", upd));
   document.querySelectorAll("[data-split]").forEach(c => c.onclick = () => { split = c.dataset.split; document.querySelectorAll("[data-split]").forEach(x => x.classList.toggle("on", x === c)); upd(); });
   $("#psave").onclick = e => {
     if (busy(e.target)) return;
     const ids = pickedIds("prod"); const date = $("#pd").value; const qty = num($("#pq").value); const bags = num($("#pb").value);
-    if (!date) return toast("Pick a date");
-    if (qty <= 0) return toast("Enter blocks produced");
-    if (!ids.length) return toast("Pick who made it");
-    if ($("#pr").value === "" || num($("#pr").value) < 0) return toast("Enter the pay rate");
+    if (!date) return fail(e.target, "Pick a date");
+    if (qty <= 0) return fail(e.target, "Enter blocks produced");
+    if (!ids.length) { $("#pk-prod").classList.add("need"); return fail(e.target, "Tap the name of who made it (the name turns blue)"); }
+    if ($("#pr").value === "" || num($("#pr").value) < 0) return fail(e.target, "Enter the pay rate");
     const rec = { id: uid(), ts: Date.now(), date, size: $("#ps").value, qty, bags, rate: num($("#pr").value), workers: ids, split: ids.length > 1 ? split : "equal", note: $("#pn").value.trim() };
     if (rec.split === "individual") { rec.shares = {}; document.querySelectorAll("[data-share]").forEach(i => rec.shares[i.dataset.share] = num(i.value)); }
     DB.production.push(rec); save(); toast("Batch saved"); VIEW_DATE = date; vProd();
+    const ok = document.createElement("div"); ok.className = "saved";
+    ok.textContent = `✓ Saved: ${qtyf(qty)} × ${rec.size}" on ${fmtDate(date)} (${bags} bag${bags == 1 ? "" : "s"}). It is in Recent batches below.`;
+    $("#psave").after(ok);
   };
   bindDeletes();
 }
@@ -275,6 +297,16 @@ function vProd() {
 /* ---------- ADVANCES ---------- */
 function advItem(a) {
   return `<div class="item"><div><b>${peso(a.amount)}</b> · ${esc(wName(a.workerId))}<div class="mut">${fmtDate(a.date)}${a.note ? " · " + esc(a.note) : ""}</div></div><button class="btn bad" data-del="advances" data-id="${a.id}">Delete</button></div>`;
+}
+function ledgerHTML(wid) {
+  const rows = [
+    ...DB.advances.filter(a => a.workerId === wid).map(a => ({ date: a.date, k: 0, what: "Advance" + (a.note ? " · " + a.note : ""), amt: num(a.amount) })),
+    ...DB.payrolls.flatMap(p => p.lines.filter(l => l.workerId === wid && num(l.deduct)).map(l => ({ date: p.date, k: 1, what: "Kaltas on payday", amt: -num(l.deduct) })))
+  ].sort((a, b) => a.date.localeCompare(b.date) || a.k - b.k);
+  if (!rows.length) return `<p class="mut">No advances yet.</p>`;
+  let bal = 0;
+  return `<table class="tbl"><tr><th>Date</th><th></th><th class="num">Amount</th><th class="num">Balance</th></tr>${rows.map(r => { bal += r.amt;
+    return `<tr><td>${fmtDate(r.date)}</td><td>${esc(r.what)}</td><td class="num ${r.amt < 0 ? "ok" : ""}">${r.amt < 0 ? "−" + peso(-r.amt) : peso(r.amt)}</td><td class="num">${peso(bal)}</td></tr>`; }).join("")}</table>`;
 }
 function vAdv() {
   const act = DB.workers.filter(w => w.active !== false);
@@ -286,12 +318,12 @@ function vAdv() {
     <div class="row"><div><label>Amount (₱)</label><input id="aa" type="number" inputmode="decimal" min="0"></div><div><label>Note</label><input id="an" placeholder="optional"></div></div>
     <button class="btn" id="asave">Save advance</button>` : `<p class="mut">Add workers first in the Workers tab.</p>`}
   </div>
-  <div class="card"><h2>Balances still owed</h2>${DB.workers.length ? `<table class="tbl"><tr><th>Worker</th><th class="num">Balance</th></tr>${DB.workers.map(w => `<tr><td>${esc(w.name)}</td><td class="num">${peso(advBalance(w.id))}</td></tr>`).join("")}</table>` : `<p class="mut">No workers yet.</p>`}
-  <p class="mut">Balances go down when you deduct (kaltas) in Payroll. To carry over an old balance, add it here as an advance with the note "opening balance".</p></div>
+  <div class="card"><h2>Running balances</h2><p class="mut">Tap a name to see every advance and kaltas.</p>${DB.workers.length ? DB.workers.map(w => `<details class="item" style="display:block"><summary><b>${esc(w.name)}</b> · balance <b>${peso(advBalance(w.id))}</b></summary>${ledgerHTML(w.id)}</details>`).join("") : `<p class="mut">No workers yet.</p>`}
+  <p class="mut">Advances add to the balance. Kaltas taken on payday lowers it. To carry over an old balance, add it as an advance with the note "opening balance".</p></div>
   <div class="card"><h2>Recent advances</h2>${recent.length ? recent.map(advItem).join("") : `<p class="mut">None yet.</p>`}</div>`;
   if ($("#asave")) $("#asave").onclick = e => {
     if (busy(e.target)) return;
-    const amt = num($("#aa").value); if (amt <= 0) return toast("Enter an amount");
+    const amt = num($("#aa").value); if (amt <= 0) return fail(e.target, "Enter an amount");
     DB.advances.push({ id: uid(), date: $("#ad").value || today(), workerId: $("#aw").value, amount: amt, note: $("#an").value.trim() });
     save(); toast("Advance saved"); vAdv();
   };
@@ -309,57 +341,121 @@ function computePay(upto) {
   del.forEach(d => Object.entries(delivShares(d)).forEach(([id, amt]) => { const l = L(id); l.delivPay += amt; l.items.push({ type: "deliv", id: d.id, date: d.date, amount: amt }); }));
   return { prod, del, lines: Object.values(lines) };
 }
+function lastPayUpto() { return DB.payrolls.map(p => p.upto).sort().pop() || ""; }
+function daysIncl(a, b) { return Math.round((Date.parse(b) - Date.parse(a)) / 864e5) + 1; }
 function vPay() {
+  const lastUp = lastPayUpto();
+  const firstUnpaid = [...DB.production.filter(p => !p.paidIn).map(p => p.date), ...DB.deliveries.filter(d => !d.paidIn && (d.workers || []).length).map(d => d.date)].sort()[0];
+  const start = lastUp ? addDays(lastUp, 1) : (firstUnpaid || today());
   let upto = vPay.upto || today();
   const { prod, del, lines } = computePay(upto);
-  const last = [...DB.payrolls].sort((a, b) => b.date.localeCompare(a.date));
+  const late = lastUp ? prod.filter(p => p.date <= lastUp).length : 0;
+  const last = [...DB.payrolls].sort((a, b) => b.upto.localeCompare(a.upto) || b.date.localeCompare(a.date));
+  const n = upto >= start ? daysIncl(start, upto) : 0;
   $("#app").innerHTML = `
   <div class="card"><h2>Sahod (payday)</h2>
-    <label>Pay all unpaid work up to</label><input type="date" id="pu" value="${upto}">
-    <p class="mut">${prod.length} unpaid batch${prod.length === 1 ? "" : "es"}${del.length ? ` and ${del.length} deliver${del.length === 1 ? "y" : "ies"}` : ""}. Each batch is paid at the rate that applied on its own date.</p>
-    ${lines.length ? `<div class="scroll"><table class="tbl"><tr><th>Worker</th><th class="num">Pieces</th><th class="num">Gross</th><th class="num">CA bal.</th><th class="num">Kaltas</th><th class="num">Net</th></tr>
-    ${lines.map(l => { const gross = r2(l.prodPay + l.delivPay); const bal = advBalance(l.workerId); const def = Math.min(bal, gross);
-      return `<tr><td>${esc(wName(l.workerId))}</td><td class="num">${SIZES.filter(s => l.pieces[s]).map(s => `${qtyf(l.pieces[s])}×${s}"`).join("<br>") || "–"}${l.delivPay ? `<br><span class="mut">+deliv ${peso(l.delivPay)}</span>` : ""}</td>
-      <td class="num">${peso(gross)}</td><td class="num">${peso(bal)}</td>
-      <td class="num"><input type="number" inputmode="decimal" min="0" style="width:90px" data-ded="${l.workerId}" data-gross="${gross}" value="${def > 0 ? r2(def) : 0}"></td>
-      <td class="num" data-net="${l.workerId}">${peso(gross - Math.max(0, def))}</td></tr>`; }).join("")}
-    <tr><th>Total</th><th></th><th class="num" id="tg"></th><th></th><th class="num" id="td"></th><th class="num" id="tn"></th></tr></table></div>
-    <p class="mut">Kaltas is pre-filled with the full advance balance (up to the gross). <span class="ph">change it to the amount you actually deduct</span></p>
-    <button class="btn" id="psave">Save payroll</button>` : `<p class="mut">Nothing unpaid up to this date.</p>`}
+    <p>${lastUp ? `Last payday covered work up to <b>${fmtDate(lastUp)}</b>.` : "First payday."} This one starts <b>${fmtDate(start)}</b>.</p>
+    <div class="row"><div><label>Pay work up to</label><input type="date" id="pu" value="${upto}"></div><div><label>Payday date</label><input type="date" id="pdate" value="${today()}"></div></div>
+    <div class="chips" style="margin-top:6px"><span class="chip" data-upto="${addDays(today(), -1)}">Up to yesterday</span><span class="chip" data-upto="${today()}">Up to today</span></div>
+    <p class="mut">${n ? `${fmtDate(start)} to ${fmtDate(upto)} · ${n} day${n === 1 ? "" : "s"}. ` : ""}${prod.length} unpaid batch${prod.length === 1 ? "" : "es"}${del.length ? ` and ${del.length} deliver${del.length === 1 ? "y" : "ies"}` : ""}.${late ? ` <span class="ph">includes ${late} late entr${late === 1 ? "y" : "ies"} dated before the last payday</span>` : ""}</p>
+    ${lines.length ? lines.map(l => { const gross = r2(l.prodPay + l.delivPay); const bal = advBalance(l.workerId);
+      return `<div class="item" style="display:block">
+        <div style="display:flex;justify-content:space-between"><b>${esc(wName(l.workerId))}</b><b>${peso(gross)}</b></div>
+        <div class="mut">${SIZES.filter(s => l.pieces[s]).map(s => `${qtyf(l.pieces[s])} pcs ${s}"`).join(", ") || ""}${l.delivPay ? ` · delivery ${peso(l.delivPay)}` : ""}</div>
+        <div class="mut">Advance balance: <b>${peso(bal)}</b></div>
+        <div class="share"><span>Kaltas (deduct)</span><input type="number" inputmode="decimal" min="0" data-ded="${l.workerId}" data-gross="${gross}" data-bal="${bal}" placeholder="0">
+          ${bal > 0 ? `<button class="btn sec sm" data-all="${l.workerId}" type="button">All</button>` : ""}</div>
+        <div style="display:flex;justify-content:space-between;margin-top:4px"><span>Net pay <b data-net="${l.workerId}"></b></span><span class="mut">Balance after <b data-after="${l.workerId}"></b></span></div>
+      </div>`; }).join("") + `
+    <div class="kpis" style="margin-top:10px"><div class="kpi"><b id="tg"></b><span>gross</span></div><div class="kpi"><b id="td"></b><span>kaltas</span></div><div class="kpi"><b id="tn"></b><span>cash to pay out</span></div></div>
+    <button class="btn" id="psave" style="width:100%">Save payday</button>` : `<p class="mut">Nothing unpaid up to this date.</p>`}
   </div>
-  <div class="card"><h2>Past paydays</h2>${last.length ? last.map(p => {
+  <div class="card"><h2>Past paydays</h2>${last.length ? last.map((p, k) => {
     const g = p.lines.reduce((s, l) => s + l.gross, 0), dd = p.lines.reduce((s, l) => s + num(l.deduct), 0);
-    return `<details class="item" style="display:block"><summary><b>${fmtDate(p.date)}</b> · work up to ${fmtDate(p.upto)} · net ${peso(g - dd)}</summary>
+    const prev = last[k + 1]; const from = p.from || (prev ? addDays(prev.upto, 1) : "");
+    return `<details class="item" style="display:block"><summary><b>${fmtDate(p.date)}</b> · ${from ? fmtDate(from) + " – " : "up to "}${fmtDate(p.upto)} · net ${peso(g - dd)}</summary>
       <table class="tbl"><tr><th>Worker</th><th class="num">Gross</th><th class="num">Kaltas</th><th class="num">Net</th></tr>
       ${p.lines.map(l => `<tr><td>${esc(wName(l.workerId))}<div class="mut">${SIZES.filter(s => l.pieces[s]).map(s => `${qtyf(l.pieces[s])}×${s}"`).join(", ")}</div></td><td class="num">${peso(l.gross)}</td><td class="num">${peso(l.deduct)}</td><td class="num">${peso(l.gross - l.deduct)}</td></tr>`).join("")}</table>
-      ${p.id === last[0].id ? `<button class="btn bad" data-undo="${p.id}">Undo this payday</button>` : ""}</details>`; }).join("") : `<p class="mut">No paydays saved yet.</p>`}</div>`;
+      ${k === 0 ? `<button class="btn bad" data-undo="${p.id}">Undo this payday</button>` : ""}</details>`; }).join("") : `<p class="mut">No paydays saved yet.</p>`}</div>`;
   $("#pu").onchange = e => { vPay.upto = e.target.value || today(); vPay(); };
+  document.querySelectorAll("[data-upto]").forEach(c => c.onclick = () => { vPay.upto = c.dataset.upto; vPay(); });
   const totals = () => { let g = 0, d = 0;
-    document.querySelectorAll("[data-ded]").forEach(i => { const gr = num(i.dataset.gross), dv = Math.max(0, num(i.value)); g += gr; d += dv;
-      document.querySelector(`[data-net="${i.dataset.ded}"]`).textContent = peso(gr - dv); });
+    document.querySelectorAll("[data-ded]").forEach(i => { const gr = num(i.dataset.gross), dv = Math.max(0, num(i.value)), id = i.dataset.ded; g += gr; d += dv;
+      document.querySelector(`[data-net="${id}"]`).textContent = peso(gr - dv);
+      const after = num(i.dataset.bal) - dv; const a = document.querySelector(`[data-after="${id}"]`); a.textContent = peso(after); a.className = after < 0 ? "bad" : ""; });
     if ($("#tg")) { $("#tg").textContent = peso(g); $("#td").textContent = peso(d); $("#tn").textContent = peso(g - d); } };
-  document.querySelectorAll("[data-ded]").forEach(i => i.oninput = totals); totals();
+  document.querySelectorAll("[data-ded]").forEach(i => i.oninput = totals);
+  document.querySelectorAll("[data-all]").forEach(b => b.onclick = () => { const i = document.querySelector(`[data-ded="${b.dataset.all}"]`); i.value = r2(Math.min(num(i.dataset.bal), num(i.dataset.gross))); totals(); });
+  totals();
   if ($("#psave")) $("#psave").onclick = e => {
     if (busy(e.target)) return;
     const id = uid();
-    const pr = { id, date: today(), upto, lines: lines.map(l => ({ workerId: l.workerId, pieces: l.pieces, prodPay: r2(l.prodPay), delivPay: r2(l.delivPay), gross: r2(l.prodPay + l.delivPay),
+    const pr = { id, date: $("#pdate").value || today(), from: start, upto, lines: lines.map(l => ({ workerId: l.workerId, pieces: l.pieces, prodPay: r2(l.prodPay), delivPay: r2(l.delivPay), gross: r2(l.prodPay + l.delivPay),
       deduct: r2(Math.max(0, num(document.querySelector(`[data-ded="${l.workerId}"]`).value))), items: l.items })) };
     const over = pr.lines.find(l => l.deduct > advBalance(l.workerId) + 0.001);
-    if (over) return toast(`Kaltas for ${wName(over.workerId)} is more than their balance`);
+    if (over) return fail(e.target, `Kaltas for ${wName(over.workerId)} is more than their advance balance`);
+    const neg = pr.lines.find(l => l.deduct > l.gross + 0.001);
+    if (neg && !confirm(`Kaltas for ${wName(neg.workerId)} is more than their pay this period. Save anyway?`)) return;
     prod.forEach(p => p.paidIn = id); del.forEach(d => d.paidIn = id);
-    DB.payrolls.push(pr); save(); toast("Payroll saved"); vPay();
+    DB.payrolls.push(pr); vPay.upto = null; save(); toast("Payday saved"); vPay();
   };
   document.querySelectorAll("[data-undo]").forEach(b => b.onclick = () => {
-    if (!confirm("Undo this payday? Its batches go back to unpaid.")) return;
+    if (!confirm("Undo this payday? Its batches go back to unpaid and the kaltas is added back to the advance balances.")) return;
     const id = b.dataset.undo;
     DB.production.forEach(p => { if (p.paidIn === id) delete p.paidIn; }); DB.deliveries.forEach(d => { if (d.paidIn === id) delete d.paidIn; });
     DB.payrolls = DB.payrolls.filter(p => p.id !== id); save(); toast("Payday undone"); vPay();
   });
 }
 
+/* ---------- STOCK ON SITE ----------
+   A "count" starts on the date of a beginning-stock entry. Every aggregate delivery after that joins the same pile,
+   and every batch made from that date on is counted against it, until the next beginning stock starts a new count. */
+function price(id) { return num(DB.prices.find(p => p.id === id)?.value); }
+function sumQ(list, f = "qty") { return list.reduce((s, x) => s + num(x[f]), 0); }
+function prodIn(from, toExcl) { const ps = DB.production.filter(p => p.date >= from && (!toExcl || p.date < toExcl)); return { blocks: sumQ(ps), bags: sumQ(ps, "bags") }; }
+function aggEntries() { return DB.matDeliveries.filter(m => !isCement(m.typeId)).sort((a, b) => a.date.localeCompare(b.date) || (a.ts || 0) - (b.ts || 0)); }
+function loadsOf(list) { return sumQ(list.filter(m => /truck/i.test(m.unit || ""))); }
+function m3Of(list) { const known = list.every(m => num(m.m3) > 0); return { m3: sumQ(list, "m3"), known }; }
+function piles() {
+  const ag = aggEntries(); const starts = [...new Set(ag.filter(m => m.opening).map(m => m.date))].sort();
+  return starts.map((st, i) => { const end = starts[i + 1]; const items = ag.filter(m => m.date >= st && (!end || m.date < end));
+    return { start: st, end, items, loads: loadsOf(items), ...m3Of(items), ...prodIn(st, end) }; });
+}
+function cementStock() {
+  const cs = DB.matDeliveries.filter(m => isCement(m.typeId));
+  const since = cs.filter(m => m.opening).map(m => m.date).sort().pop() || "";
+  const opening = sumQ(cs.filter(m => m.opening && m.date === since));
+  const received = sumQ(cs.filter(m => !m.opening && m.date >= since)) + sumQ(DB.expenses.filter(x => x.cat === "Cement" && x.date >= since));
+  const used = prodIn(since || "0000").bags;
+  return { since, opening, received, used, onHand: r2(opening + received - used) };
+}
+function stockCardHTML() {
+  const ps = piles(), cur = ps[ps.length - 1], c = cementStock();
+  const done = ps.slice(0, -1).filter(p => p.loads && p.blocks);
+  const avg = done.length ? sumQ(done, "blocks") / sumQ(done, "loads") : 0;
+  const curHTML = cur ? `<h3>Sand & aggregates since ${fmtDate(cur.start)}</h3>
+    ${cur.items.map(m => `<div class="mut">${m.opening ? "Beginning stock" : fmtDate(m.date)} · ${qtyf(m.qty)} ${esc(m.unit || "")} ${esc(mtName(m.typeId))}${m.m3 ? ` (${qtyf(m.m3)} m³)` : ""}</div>`).join("")}
+    <div class="kpis" style="margin-top:8px">
+      <div class="kpi"><b>${qtyf(cur.loads)}</b><span>truckloads in this count${cur.known && cur.m3 ? ` (${qtyf(cur.m3)} m³)` : ""}</span></div>
+      <div class="kpi"><b>${qtyf(cur.blocks)}</b><span>CHB made from it so far</span></div>
+      <div class="kpi"><b>${cur.loads ? qtyf(cur.blocks / cur.loads) : "–"}</b><span>CHB per load so far</span></div>
+      <div class="kpi"><b>${qtyf(cur.bags)}</b><span>cement bags used</span></div>
+      <div class="kpi"><b>${peso(cur.loads * price("agg"))}</b><span>value of this pile at ${peso(price("agg"))}/load</span></div>
+      ${avg && cur.loads ? `<div class="kpi"><b>${qtyf(Math.max(0, cur.loads - cur.blocks / avg))}</b><span>loads left (estimate from past counts: ${qtyf(avg)} CHB/load)</span></div>` : ""}
+    </div>` : `<p class="mut">No beginning stock yet. Add it in the Materials tab so every batch is counted against the pile.</p>`;
+  return `<div class="card"><h2>Stock on site</h2>${curHTML}
+    <h3>Cement${c.since ? ` since ${fmtDate(c.since)}` : ""}</h3>
+    <div class="kpis"><div class="kpi"><b>${qtyf(c.opening)}</b><span>beginning bags</span></div><div class="kpi"><b>${qtyf(c.received)}</b><span>bags received</span></div>
+      <div class="kpi"><b>${qtyf(c.used)}</b><span>bags used</span></div><div class="kpi"><b class="${c.onHand < 0 ? "bad" : ""}">${qtyf(c.onHand)}</b><span>bags on hand</span></div>
+      <div class="kpi"><b>${peso(Math.max(0, c.onHand) * price("cement"))}</b><span>cement on hand at ${peso(price("cement"))}/bag</span></div>
+      <div class="kpi"><b>${peso(c.used * price("cement"))}</b><span>cement used</span></div>
+      ${cur && cur.blocks ? `<div class="kpi"><b>${peso(cur.bags * price("cement") / cur.blocks)}</b><span>cement cost per CHB</span></div>` : ""}</div>
+    <p class="mut">Values use ${peso(price("agg"))} per truckload and ${peso(price("cement"))} per cement bag. Change them in Settings.</p></div>`;
+}
+
 /* ---------- MATERIALS RECEIVED ---------- */
 function matItem(m) {
-  return `<div class="item"><div><b>${qtyf(m.qty)} ${esc(m.unit || "")}</b> · ${esc(mtName(m.typeId))}${num(m.cost) ? " · " + peso(m.cost) : ""}
+  return `<div class="item"><div>${m.opening ? '<span class="ph">Beginning stock</span> ' : ""}<b>${qtyf(m.qty)} ${esc(m.unit || "")}</b>${m.m3 ? ` (${qtyf(m.m3)} m³)` : ""} · ${esc(mtName(m.typeId))}${num(m.cost) ? " · " + peso(m.cost) : ""}
     <div class="mut">${fmtDate(m.date)}${m.truck ? " · " + esc(m.truck) : ""}${m.supplier ? " · " + esc(m.supplier) : ""}${m.note ? " · " + esc(m.note) : ""}</div></div>
     <button class="btn bad" data-del="matDeliveries" data-id="${m.id}">Delete</button></div>`;
 }
@@ -367,54 +463,92 @@ function blocksBetween(from, toExcl) { return DB.production.filter(p => p.date >
 function vMat() {
   const types = DB.matTypes.filter(t => !t.hidden);
   const recent = [...DB.matDeliveries].sort((a, b) => b.date.localeCompare(a.date) || (b.ts || 0) - (a.ts || 0)).slice(0, 40);
-  const truckList = [...new Set([...TRUCKS, ...DB.matDeliveries.map(m => m.truck).filter(Boolean)])];
-  // cement on hand: received here + older cement expenses, minus bags used in production
-  const cementIn = DB.matDeliveries.filter(m => isCement(m.typeId)).reduce((s, m) => s + num(m.qty), 0) + DB.expenses.filter(x => x.cat === "Cement").reduce((s, x) => s + num(x.qty), 0);
-  const cementUsed = DB.production.reduce((s, p) => s + num(p.bags), 0);
-  // output per delivery: blocks made from this delivery's date until the next delivery of the same material
-  const yieldRows = DB.matTypes.filter(t => !t.cement).map(t => {
-    const ds = DB.matDeliveries.filter(m => m.typeId === t.id).sort((a, b) => a.date.localeCompare(b.date));
-    if (!ds.length) return "";
-    const byDate = {}; ds.forEach(m => { const x = byDate[m.date] ||= { qty: 0, unit: m.unit }; x.qty += num(m.qty); });
-    const dates = Object.keys(byDate).sort();
-    return `<h3>${esc(t.name)}</h3><table class="tbl"><tr><th>Received</th><th class="num">Qty</th><th class="num">Blocks made after</th><th class="num">Blocks per ${esc(byDate[dates[0]].unit || "unit")}</th></tr>
-      ${dates.slice().reverse().map(d => { const i = dates.indexOf(d), next = dates[i + 1]; const b = blocksBetween(d, next); const q = byDate[d].qty;
-        return `<tr><td>${fmtDate(d)}${next ? `<div class="mut">until ${fmtDate(next)}</div>` : `<div class="mut">still in use</div>`}</td><td class="num">${qtyf(q)}</td><td class="num">${qtyf(b)}</td><td class="num">${q ? qtyf(b / q) : "–"}</td></tr>`; }).join("")}</table>`;
-  }).join("");
+  const trucks = DB.trucks.filter(t => !t.hidden);
+  // CHB per delivery: every batch from a delivery's date until the next aggregate delivery comes out of that delivery
+  const ag = aggEntries(); const byDate = {};
+  ag.forEach(m => { const x = byDate[m.date] ||= { items: [] }; x.items.push(m); });
+  const dates = Object.keys(byDate).sort();
+  const yieldRows = dates.length ? `<div class="scroll"><table class="tbl"><tr><th style="min-width:130px">Received</th><th class="num">Loads</th><th class="num">CHB made</th><th class="num">Per load</th><th class="num">Per m³</th></tr>
+    ${dates.slice().reverse().map(d => { const i = dates.indexOf(d), next = dates[i + 1], it = byDate[d].items; const b = prodIn(d, next).blocks; const L = loadsOf(it), M = m3Of(it);
+      return `<tr><td>${fmtDate(d)}<div class="mut">${next ? "until " + fmtDate(next) : "still in use"}</div><div class="mut">${it.map(m => (m.opening ? "Beginning: " : "") + esc(mtName(m.typeId))).join(", ")}</div></td>
+        <td class="num">${qtyf(L)}${M.known && M.m3 ? `<div class="mut">${qtyf(M.m3)} m³</div>` : ""}</td><td class="num">${qtyf(b)}</td><td class="num">${L ? qtyf(b / L) : "–"}</td><td class="num">${M.known && M.m3 ? qtyf(b / M.m3) : "–"}</td></tr>`; }).join("")}</table></div>` : "";
+  const ps = piles();
+  const pastRows = ps.length > 1 ? `<h3>Finished counts</h3><div class="scroll"><table class="tbl"><tr><th>From – to</th><th class="num">Loads</th><th class="num">CHB</th><th class="num">Per load</th><th class="num">Bags</th></tr>
+    ${ps.slice(0, -1).reverse().map(p => `<tr><td>${fmtDate(p.start)} – ${fmtDate(addDays(p.end, -1))}</td><td class="num">${qtyf(p.loads)}</td><td class="num">${qtyf(p.blocks)}</td><td class="num">${p.loads ? qtyf(p.blocks / p.loads) : "–"}</td><td class="num">${qtyf(p.bags)}</td></tr>`).join("")}</table></div>` : "";
+  const aggTypes = types.filter(t => !t.cement);
+  const begin = `<div class="card"><details ${ps.length ? "" : "open"}><summary><b>${ps.length ? "Start a new count (pile used up)" : "Set beginning stock"}</b></summary>
+    <p class="mut">Enter what is on site at the start of this day. All batches from this date on are counted against it, plus any deliveries that arrive after. ${ps.length ? "Starting a new count closes the current one." : ""}</p>
+    <label>Date</label><input type="date" id="bd" value="${today()}">
+    <div class="row"><div><label>Material on site</label><select id="bt">${aggTypes.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join("")}</select></div>
+      <div><label>Truckloads</label><input id="bq" type="number" inputmode="decimal" min="0" step="0.5" placeholder="e.g. 1.5"></div></div>
+    <label>Load size based on</label><select id="bk">${trucks.map(t => `<option value="${t.id}">${esc(t.name)}${num(t.m3) ? ` (${t.m3} m³)` : ""}</option>`).join("")}<option value="">(unknown)</option></select>
+    <label>Cement bags on hand</label><input id="bc" type="number" inputmode="decimal" min="0" step="0.5" placeholder="e.g. 4.5">
+    <button class="btn" id="bsave">Save beginning stock</button></details></div>`;
   $("#app").innerHTML = `
   <div class="card"><h2>Materials received</h2>
     ${types.length ? `<div class="row"><div><label>Date</label><input type="date" id="md" value="${VIEW_DATE}"></div>
     <div><label>Material</label><select id="mt">${types.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join("")}</select></div></div>
     <div class="row"><div><label>Quantity</label><input id="mq" type="number" inputmode="decimal" min="0" step="0.5" placeholder="e.g. 1"></div>
     <div><label>Unit</label><input id="mu" list="unitList"><datalist id="unitList"><option>truckload</option><option>m³</option><option>bags</option><option>sacks</option></datalist></div></div>
-    <label>Truck</label><input id="mk" list="truckList" placeholder="e.g. Double I-beam truck"><datalist id="truckList">${truckList.map(t => `<option>${esc(t)}</option>`).join("")}</datalist>
+    <label>Truck</label><select id="mk"><option value="">(none / other)</option>${trucks.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join("")}</select>
+    <p class="mut" id="mkh"></p>
     <div class="row"><div><label>Supplier (optional)</label><input id="ms"></div><div><label>Cost ₱ (optional)</label><input id="mc" type="number" inputmode="decimal" min="0"></div></div>
     <label>Note (optional)</label><input id="mn" placeholder="plate no., driver, DR no.">
     <button class="btn" id="msave">Save delivery</button>` : `<p class="mut">Add a material type below first.</p>`}
   </div>
-  <div class="card"><h2>Cement</h2><div class="kpis"><div class="kpi"><b>${qtyf(cementIn)}</b><span>bags received</span></div><div class="kpi"><b>${qtyf(cementUsed)}</b><span>bags used in production</span></div><div class="kpi"><b class="${cementIn - cementUsed < 0 ? "bad" : ""}">${qtyf(cementIn - cementUsed)}</b><span>should be on hand</span></div></div>
-    <p class="mut">To start the count, enter what is on hand today as a Cement delivery with the note "opening stock".</p></div>
-  <div class="card"><h2>Output per delivery</h2>${yieldRows || `<p class="mut">After you record deliveries, this shows how many blocks were made from each one, until the next delivery of the same material arrived.</p>`}</div>
+  ${stockCardHTML()}
+  ${begin}
+  <div class="card"><h2>CHB per delivery</h2><p class="mut">All batches from a delivery's date until the next delivery are counted as coming from that delivery.</p>${yieldRows || `<p class="mut">Nothing recorded yet.</p>`}${pastRows}</div>
   <div class="card"><h2>Recent deliveries</h2>${recent.length ? recent.map(matItem).join("") : `<p class="mut">None yet.</p>`}</div>
-  <div class="card"><h2>Material types</h2><p class="mut">Rename, set the usual unit, or hide a type you no longer use. <span class="ph">truckload is a guess</span> Change it to m³ if you count by cubic meter.</p>
+  <div class="card"><h2>Material types</h2><p class="mut">Rename, set the usual unit, or hide a type you no longer use. Sand and aggregates are counted by truckload.</p>
     ${DB.matTypes.map(t => `<div class="item" style="align-items:center;flex-wrap:wrap"><input value="${esc(t.name)}" data-mtname="${t.id}" style="flex:1 1 100%" aria-label="Name">
       <input value="${esc(t.unit || "")}" data-mtunit="${t.id}" list="unitList" style="flex:1 1 120px" aria-label="Unit">
       <button class="btn sec sm" data-mtsave="${t.id}">Save</button><button class="btn sec sm" data-mthide="${t.id}">${t.hidden ? "Show" : "Hide"}</button></div>`).join("")}
     <div class="row" style="margin-top:8px"><div><input id="mtn" placeholder="New material name"></div><div><input id="mtu" placeholder="unit" list="unitList" value="truckload"></div><div style="flex:0 0 auto"><button class="btn sm" id="mtadd">Add</button></div></div>
+  </div>
+  <div class="card"><h2>Trucks</h2><p class="mut">A truckload is a different size for each truck. Enter about how many m³ each truck carries per load. Then the app can compare blocks per m³ across trucks. Leave it blank if you don't know.</p>
+    ${DB.trucks.map(t => `<div class="item" style="align-items:center;flex-wrap:wrap"><input value="${esc(t.name)}" data-trname="${t.id}" style="flex:1 1 100%" aria-label="Truck name">
+      <input type="number" inputmode="decimal" min="0" step="0.5" value="${t.m3 ?? ""}" placeholder="m³ per load" data-trm3="${t.id}" style="flex:1 1 120px" aria-label="Cubic meters per load">
+      <button class="btn sec sm" data-trsave="${t.id}">Save</button><button class="btn sec sm" data-trhide="${t.id}">${t.hidden ? "Show" : "Hide"}</button></div>`).join("")}
+    <div class="row" style="margin-top:8px"><div><input id="trn" placeholder="New truck"></div><div><input id="trm" type="number" inputmode="decimal" min="0" placeholder="m³ per load"></div><div style="flex:0 0 auto"><button class="btn sm" id="tradd">Add</button></div></div>
+    <p class="mut">Changing a size here doesn't change deliveries already saved.</p>
   </div>`;
   const setUnit = () => { const t = DB.matTypes.find(x => x.id === $("#mt").value); if (t) $("#mu").value = t.unit || ""; };
-  if ($("#mt")) { $("#mt").onchange = setUnit; setUnit(); }
+  const truckInfo = qty => { const t = DB.trucks.find(x => x.id === $("#mk").value); if (!t) return { truck: "" };
+    const loads = /truck/i.test($("#mu").value);
+    return { truckId: t.id, truck: t.name, m3: loads && num(t.m3) ? r2(qty * num(t.m3)) : null }; };
+  const truckHint = () => { const t = DB.trucks.find(x => x.id === $("#mk").value);
+    $("#mkh").innerHTML = !t ? "" : num(t.m3) ? `1 load of this truck ≈ ${t.m3} m³` : `<span class="ph">load size not set</span> Set it under Trucks below to compare loads from different trucks.`; };
+  if ($("#mt")) { $("#mt").onchange = setUnit; setUnit(); $("#mk").onchange = truckHint; }
+  if ($("#bk")) { const bt = DB.trucks.find(t => t.id === "tr_ibeam" && !t.hidden); if (bt) $("#bk").value = bt.id; }
+  if ($("#bsave")) $("#bsave").onclick = e => {
+    if (busy(e.target)) return;
+    const date = $("#bd").value || today(), q = num($("#bq").value), c = $("#bc").value;
+    if (q <= 0 && c === "") return fail(e.target, "Enter truckloads or cement bags");
+    if (piles().some(p => p.start === date) && q > 0 && !confirm("A beginning stock already exists on this date. Add this to it?")) return;
+    const tk = DB.trucks.find(t => t.id === $("#bk").value);
+    if (q > 0) DB.matDeliveries.push({ id: uid(), ts: Date.now(), date, opening: true, typeId: $("#bt").value, qty: q, unit: "truckload",
+      truckId: tk?.id, truck: tk?.name || "", m3: tk && num(tk.m3) ? r2(q * num(tk.m3)) : null, note: "Beginning stock" });
+    if (c !== "") { const ct = DB.matTypes.find(t => t.cement); if (ct) DB.matDeliveries.push({ id: uid(), ts: Date.now(), date, opening: true, typeId: ct.id, qty: num(c), unit: "bags", note: "Beginning stock" }); }
+    save(); toast("Beginning stock saved"); vMat();
+  };
   if ($("#msave")) $("#msave").onclick = e => {
     if (busy(e.target)) return;
-    const qty = num($("#mq").value); if (qty <= 0) return toast("Enter the quantity");
+    const qty = num($("#mq").value); if (qty <= 0) return fail(e.target, "Enter the quantity");
     DB.matDeliveries.push({ id: uid(), ts: Date.now(), date: $("#md").value || today(), typeId: $("#mt").value, qty, unit: $("#mu").value.trim(),
-      truck: $("#mk").value.trim(), supplier: $("#ms").value.trim(), cost: num($("#mc").value), note: $("#mn").value.trim() });
+      ...truckInfo(qty), supplier: $("#ms").value.trim(), cost: num($("#mc").value), note: $("#mn").value.trim() });
     save(); toast("Delivery saved"); vMat();
   };
   document.querySelectorAll("[data-mtsave]").forEach(b => b.onclick = () => { const t = DB.matTypes.find(x => x.id === b.dataset.mtsave);
     const n = document.querySelector(`[data-mtname="${t.id}"]`).value.trim(); if (!n) return toast("Name can't be empty");
     t.name = n; t.unit = document.querySelector(`[data-mtunit="${t.id}"]`).value.trim(); save(); toast("Saved"); vMat(); });
   document.querySelectorAll("[data-mthide]").forEach(b => b.onclick = () => { const t = DB.matTypes.find(x => x.id === b.dataset.mthide); t.hidden = !t.hidden; save(); vMat(); });
+  document.querySelectorAll("[data-trsave]").forEach(b => b.onclick = () => { const t = DB.trucks.find(x => x.id === b.dataset.trsave);
+    const n = document.querySelector(`[data-trname="${t.id}"]`).value.trim(); if (!n) return toast("Name can't be empty");
+    const v = document.querySelector(`[data-trm3="${t.id}"]`).value; t.name = n; t.m3 = v === "" ? null : num(v); save(); toast("Saved"); vMat(); });
+  document.querySelectorAll("[data-trhide]").forEach(b => b.onclick = () => { const t = DB.trucks.find(x => x.id === b.dataset.trhide); t.hidden = !t.hidden; save(); vMat(); });
+  $("#tradd").onclick = () => { const n = $("#trn").value.trim(); if (!n) return toast("Type a truck name");
+    DB.trucks.push({ id: uid(), name: n, m3: $("#trm").value === "" ? null : num($("#trm").value) }); save(); vMat(); };
   $("#mtadd").onclick = () => { const n = $("#mtn").value.trim(); if (!n) return toast("Type a name");
     if (DB.matTypes.some(t => t.name.toLowerCase() === n.toLowerCase())) return toast("That material already exists");
     DB.matTypes.push({ id: uid(), name: n, unit: $("#mtu").value.trim(), cement: /cement/i.test(n) }); save(); vMat(); };
@@ -442,7 +576,7 @@ function vExp() {
   $("#xc").onchange = e => $("#xu").value = unitFor[e.target.value] || "";
   $("#xsave").onclick = e => {
     if (busy(e.target)) return;
-    const amt = num($("#xa").value); if (amt < 0 || ($("#xa").value === "" && $("#xc").value !== "Cement")) return toast("Enter the amount");
+    const amt = num($("#xa").value); if (amt < 0 || ($("#xa").value === "" && $("#xc").value !== "Cement")) return fail(e.target, "Enter the amount");
     DB.expenses.push({ id: uid(), date: $("#xd").value || today(), cat: $("#xc").value, qty: num($("#xq").value), unit: $("#xu").value.trim(), amount: amt, note: $("#xn").value.trim() });
     save(); toast("Expense saved"); vExp();
   };
@@ -484,7 +618,7 @@ function vDeliv() {
     const items = {}; SIZES.forEach(s => items[s] = num($("#di" + s).value));
     const d = { id: uid(), date: $("#dd").value || today(), customer: $("#dc").value.trim(), place: $("#dp").value.trim(), items,
       fuel: num($("#df").value), other: num($("#do").value), labor: num($("#dl").value), workers: pickedIds("deliv"), sales: num($("#ds").value) };
-    if (!delivQty(d) && !d.fuel && !d.labor) return toast("Enter blocks or costs");
+    if (!delivQty(d) && !d.fuel && !d.labor) return fail(e.target, "Enter blocks or costs");
     DB.deliveries.push(d); save(); toast("Delivery saved"); vDeliv();
   };
   bindDeletes();
@@ -538,6 +672,7 @@ function vRep() {
   </div><p class="mut">Materials count when bought, not when used.</p></div>
   ${Object.keys(weeks).length > 1 ? `<div class="card"><h2>By week</h2><table class="tbl"><tr><th>Week of</th><th class="num">Blocks</th><th class="num">Bags</th><th class="num">Per bag</th><th class="num">Costs</th></tr>
     ${Object.keys(weeks).sort().map(w => { const W = weeks[w]; return `<tr><td>${fmtDate(w)}</td><td class="num">${qtyf(W.blocks)}</td><td class="num">${qtyf(W.bags)}</td><td class="num">${W.bags ? qtyf(W.blocks / W.bags) : "–"}</td><td class="num">${peso(W.cost)}</td></tr>`; }).join("")}</table></div>` : ""}
+  ${stockCardHTML()}
   ${Object.keys(matIn).length ? `<div class="card"><h2>Materials received</h2><table class="tbl"><tr><th>Material</th><th class="num">Deliveries</th><th class="num">Qty</th><th class="num">Cost</th></tr>
     ${Object.values(matIn).map(m => `<tr><td>${esc(mtName(m.typeId))}</td><td class="num">${m.n}</td><td class="num">${qtyf(m.qty)} ${esc(m.unit || "")}</td><td class="num">${peso(m.cost)}</td></tr>`).join("")}</table>
     <p class="mut">Blocks made in the same dates: <b>${qtyf(totB)}</b>.</p></div>` : ""}
@@ -598,6 +733,10 @@ function vSet() {
     <button class="btn" id="radd">Add rate</button>
     
   </div>
+  <div class="card"><h2>Inventory values</h2>
+    <div class="row"><div><label>₱ per truckload (sand & aggregates)</label><input id="vagg" type="number" inputmode="decimal" min="0" value="${price("agg")}"></div>
+    <div><label>₱ per bag of cement</label><input id="vcem" type="number" inputmode="decimal" min="0" value="${price("cement")}"></div></div>
+    <button class="btn sec" id="vsave">Save values</button></div>
   <div class="card"><h2>Account &amp; sync</h2>
     ${USER ? `<p>Signed in as <b>${esc(USER.email)}</b>. Records are shared with everyone on your team.</p>
       <div class="row"><button class="btn sec" id="snow">Sync now</button><button class="btn sec" id="sout">Sign out</button></div>`
@@ -611,6 +750,8 @@ function vSet() {
   if ($("#snow")) $("#snow").onclick = () => syncNow();
   if ($("#sout")) $("#sout").onclick = async () => { if (!confirm("Sign out? Records stay on this phone and upload again when you sign back in.")) return; await SB.auth.signOut(); USER = null; vLogin(); };
   if ($("#sin")) $("#sin").onclick = () => vLogin();
+  $("#vsave").onclick = () => { [["agg", "#vagg"], ["cement", "#vcem"]].forEach(([id, sel]) => { let p = DB.prices.find(x => x.id === id);
+      if (!p) DB.prices.push(p = { id }); p.value = num($(sel).value); }); save(); toast("Values saved"); vSet(); };
   $("#radd").onclick = () => { const rate = num($("#rr").value); const from = $("#rf").value; if (!$("#rr").value || !from) return toast("Enter rate and start date");
     DB.rates.push({ id: uid(), kind: $("#rk").value, rate, from }); save(); toast("Rate added"); vSet(); };
   document.querySelectorAll("[data-rateset]").forEach(b => b.onclick = () => {
@@ -643,7 +784,7 @@ function bindDeletes() {
    The phone keeps working offline; changes upload when there is signal. */
 const SB_URL = "https://avihsmdoqugqhbqyylsv.supabase.co";
 const SB_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImF2aWhzbWRvcXVncWhicXl5bHN2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY0MTAyODEsImV4cCI6MjExMTk4NjI4MX0.J1iBn8k_tLHldCbhEELg13agOm1QagqRO7drkV5ij4k"; // public anon key; access is controlled by the approved-email list
-const SYNC_COLLS = ["workers", "teams", "production", "advances", "expenses", "deliveries", "payrolls", "rates", "matDeliveries", "matTypes"];
+const SYNC_COLLS = ["workers", "teams", "production", "advances", "expenses", "deliveries", "payrolls", "rates", "matDeliveries", "matTypes", "trucks", "prices"];
 const SYNC_KEY = "chb_sync_v1";
 let SB = null, USER = null, SYNC, pushTimer = null, syncing = false;
 try { SYNC = JSON.parse(localStorage.getItem(SYNC_KEY)) || {}; } catch (e) { SYNC = {}; }
@@ -705,7 +846,7 @@ async function pull() {
     }
     if (SYNC.nextPull) { SYNC.lastPull = SYNC.nextPull; delete SYNC.nextPull; }
     // A new phone starts with built-in default rates. If the business already has data, keep only the shared rates.
-    if (first && got) ["rates", "matTypes"].forEach(c => { const before = DB[c].length; DB[c] = DB[c].filter(r => !r.def || remoteIds.has(c + ":" + r.id)); if (DB[c].length !== before) changed = true; });
+    if (first && got) ["rates", "matTypes", "trucks", "prices"].forEach(c => { const before = DB[c].length; DB[c] = DB[c].filter(r => !r.def || remoteIds.has(c + ":" + r.id)); if (DB[c].length !== before) changed = true; });
     if (first && !SYNC.lastPull) SYNC.lastPull = "1970-01-01T00:00:00Z";
     saveSync();
     if (changed) { try { localStorage.setItem(KEY, JSON.stringify(DB)); } catch (e) {} }
