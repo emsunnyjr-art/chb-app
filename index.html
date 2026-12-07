@@ -45,6 +45,7 @@ textarea{min-height:60px}
 .need{outline:2px solid var(--bad);border-radius:10px;padding:4px}
 .sync{font-size:12px;font-weight:500;color:var(--mut);margin-left:6px}.sync.ok{color:var(--ok)}.sync.warn{color:var(--warn)}
 #refreshBar{padding:0 16px 8px}
+a{color:var(--pri)}
 .share{display:flex;align-items:center;gap:8px;margin-top:6px}.share span{flex:1}.share input{width:110px;flex:0 0 110px}
 </style>
 </head>
@@ -754,8 +755,9 @@ function vSet() {
     <div class="row"><div><label>Name</label><input id="strn"></div><div><label>m³ per full load</label><input id="strm" type="number" inputmode="decimal" min="0" step="any"></div></div>
     <div class="row"><button class="btn" id="strsave">Save</button><button class="btn sec" id="strhide"></button></div>
     <p class="mut">Changing a size doesn't change deliveries already saved.</p></details></div>
+  <div id="staffBox"></div>
   <div class="card"><h2>Account &amp; sync</h2>
-    ${USER ? `<p>Signed in as <b>${esc(USER.email)}</b>. Records are shared with everyone on your team.</p>
+    ${USER ? `<p>Signed in as <b>${esc(whoAmI())}</b>. Records are shared with everyone on your team.</p>
       <div class="row"><button class="btn sec" id="snow">Sync now</button><button class="btn sec" id="sout">Sign out</button></div>`
     : cloudOn() ? `<p class="mut">Not signed in. Records stay on this phone only.</p><button class="btn" id="sin">Sign in</button>` : `<p class="mut">Online sync is not set up in this copy. Records stay on this phone.</p>`}
   </div>
@@ -765,6 +767,7 @@ function vSet() {
     <label>Restore from backup file</label><input type="file" id="bimp" accept=".json,application/json">
   </div>`;
   if ($("#snow")) $("#snow").onclick = () => syncNow();
+  staffCard();
   if ($("#sout")) $("#sout").onclick = async () => { if (!confirm("Sign out? Records stay on this phone and upload again when you sign back in.")) return; await SB.auth.signOut(); USER = null; vLogin(); };
   if ($("#sin")) $("#sin").onclick = () => vLogin();
   const fillMt = () => { const t = DB.matTypes.find(x => x.id === $("#smt").value); $("#smn").value = t?.name || ""; $("#smu").value = t ? t.unit || "" : "truckload"; $("#smp").value = t ? unitPrice(t.id) : price("agg");
@@ -893,46 +896,98 @@ async function syncNow() {
     else render();
   }
 }
-function vLogin(msg = "", mode = "in") {
+/* Staff without email sign in with name + PIN. Behind the scenes each has a hidden login "<name>@chb.app". */
+function staffEmail(name) { const k = name.toLowerCase().normalize("NFD").replace(/[^a-z0-9]/g, ""); return k ? k + "@chb.app" : ""; }
+function staffPass(pin) { return "chb-" + pin; }
+function whoAmI() { return USER?.user_metadata?.name || USER?.email || ""; }
+function vLogin(msg = "", mode) {
   nav();
-  const up = mode === "up";
+  try { mode ||= localStorage.getItem("chb_login_mode") || "staff"; localStorage.setItem("chb_login_mode", mode === "up" ? "in" : mode); } catch (e) { mode ||= "staff"; }
+  const owner = mode !== "staff", up = mode === "up";
   $("#app").innerHTML = `<div class="card">
-    <div class="chips" style="margin-bottom:10px"><span class="chip ${up ? "" : "on"}" data-mode="in">Sign in</span><span class="chip ${up ? "on" : ""}" data-mode="up">Create account</span></div>
-    <h2>${up ? "Create your account" : "Sign in"}</h2>
-    <p class="mut">${up ? "Use an email the owner has approved. Choose a password of at least 6 characters." : "Sign in so records are shared between phones and backed up online."}</p>
-    <label for="le">Email</label><input id="le" type="email" inputmode="email" autocapitalize="none" autocorrect="off" autocomplete="${up ? "email" : "username"}">
-    <label for="lp">Password (6 or more characters)</label><input id="lp" type="password" autocomplete="${up ? "new-password" : "current-password"}">
-    <button class="btn" id="${up ? "lup" : "lin"}" type="button" style="width:100%">${up ? "Create account" : "Sign in"}</button>
+    <div class="chips" style="margin-bottom:12px"><span class="chip ${owner ? "" : "on"}" data-mode="staff">Staff</span><span class="chip ${owner ? "on" : ""}" data-mode="in">Owner</span></div>
+    ${owner ? `<label for="le">Email</label><input id="le" type="email" inputmode="email" autocapitalize="none" autocorrect="off" autocomplete="${up ? "email" : "username"}">
+      <label for="lp">Password</label><input id="lp" type="password" autocomplete="${up ? "new-password" : "current-password"}">`
+    : `<label for="ln">Your name</label><input id="ln" autocomplete="username" autocapitalize="words">
+      <label for="lp">PIN</label><input id="lp" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="current-password">`}
+    <button class="btn" id="lgo" type="button" style="width:100%">${up ? "Create account" : "Sign in"}</button>
     <div id="lmsg" class="card" style="margin:10px 0 0;padding:10px;${msg ? "" : "display:none"}">${esc(msg)}</div>
-    <button class="btn sec" id="loff" type="button" style="width:100%;margin-top:16px">Use without signing in (this phone only)</button></div>`;
-  const say = (t, cls = "") => { const m = $("#lmsg"); m.style.display = ""; m.className = "card " + cls; m.textContent = t; m.scrollIntoView({ block: "nearest" }); };
-  document.querySelectorAll("[data-mode]").forEach(c => c.onclick = () => vLogin("", c.dataset.mode));
+    ${owner ? `<p class="mut" style="text-align:center;margin-top:12px"><a href="#" data-mode="${up ? "in" : "up"}">${up ? "Have an account? Sign in" : "New owner? Create account"}</a></p>` : ""}
+    <p class="mut" style="text-align:center;margin-top:12px"><a href="#" id="loff">Use without signing in</a></p></div>`;
+  const say = (t, cls = "") => { const m = $("#lmsg"); m.style.display = ""; m.className = "card " + cls; m.textContent = t; };
+  document.querySelectorAll("[data-mode]").forEach(c => c.onclick = e => { e.preventDefault(); vLogin("", c.dataset.mode); });
   const go = async btn => {
-    const email = $("#le").value.trim(), password = $("#lp").value;
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return say("Type a full email address.", "bad");
-    if (password.length < 6) return say("The password needs at least 6 characters.", "bad");
+    let email, password;
+    if (owner) {
+      email = $("#le").value.trim(); password = $("#lp").value;
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return say("Type a full email address.", "bad");
+      if (password.length < 6) return say("The password needs at least 6 characters.", "bad");
+    } else {
+      email = staffEmail($("#ln").value); password = staffPass($("#lp").value);
+      if (!email) return say("Type your name.", "bad");
+      if (!/^[0-9]{4,6}$/.test($("#lp").value)) return say("The PIN is 4 to 6 numbers.", "bad");
+    }
     if (!SB) return say("Could not reach the online service. Check your internet, then reload the page.", "bad");
-    btn.disabled = true; const label = btn.textContent; btn.textContent = "Please wait…"; say("Contacting server…");
+    btn.disabled = true; const label = btn.textContent; btn.textContent = "Please wait…";
     try {
       const redirect = location.href.split("#")[0].split("?")[0];
       const { data, error } = up
         ? await SB.auth.signUp({ email, password, options: { emailRedirectTo: redirect } })
         : await SB.auth.signInWithPassword({ email, password });
       if (error) {
-        const m = /confirm/i.test(error.message) ? "Your email is not confirmed yet. Open the email from Supabase and tap the link, then sign in."
-          : /invalid login/i.test(error.message) ? "Wrong email or password. If you have no account yet, tap Create account above."
-          : /registered/i.test(error.message) ? "This email already has an account. Tap Sign in above." : error.message;
+        const m = !owner ? "Name or PIN is wrong. Ask the owner to check your name and PIN."
+          : /confirm/i.test(error.message) ? "Your email is not confirmed yet. Open the email from Supabase and tap the link, then sign in."
+          : /invalid login/i.test(error.message) ? "Wrong email or password."
+          : /registered/i.test(error.message) ? "This email already has an account. Sign in instead." : error.message;
         return say(m, "bad");
       }
-      if (up && !data.session) return say("Account created. Open the email from Supabase (check spam too) and tap the confirm link. Then come back here and sign in.", "ok");
-      say("Signed in.", "ok");
+      if (up && !data.session) return say("Account created. Open the email from Supabase (check spam too) and tap the confirm link, then sign in.", "ok");
     } catch (e) {
-      say("Could not reach the server: " + (e.message || e) + ". Check your internet and try again.", "bad");
+      say("Could not reach the server. Check your internet and try again.", "bad");
     } finally { btn.disabled = false; btn.textContent = label; }
   };
-  const b = $(up ? "#lup" : "#lin"); b.onclick = () => go(b);
+  const b = $("#lgo"); b.onclick = () => go(b);
   $("#lp").onkeydown = e => { if (e.key === "Enter") go(b); };
-  $("#loff").onclick = () => { sessionStorage.setItem("chb_offline", "1"); render(); };
+  $("#loff").onclick = e => { e.preventDefault(); sessionStorage.setItem("chb_offline", "1"); render(); };
+}
+
+/* Owner-only: staff logins (name + PIN) */
+async function staffCard() {
+  const box = $("#staffBox"); if (!box || !USER) return;
+  const { data: isOwner } = await SB.rpc("chb_is_owner"); if (!isOwner) return;
+  const { data: mem, error } = await SB.from("chb_members").select("email,name,role").eq("role", "staff").order("name");
+  if (error) return;
+  box.innerHTML = `<div class="card"><details id="staffDet"><summary><b>Staff logins</b> <span class="mut">(${mem.length})</span></summary>
+    <p class="mut">Staff sign in with their name and a PIN, no email needed.</p>
+    <label>Choose</label><select id="sfs">${mem.map(m => `<option value="${esc(m.email)}">${esc(m.name || m.email)}</option>`).join("")}<option value="new">+ Add staff</option></select>
+    <div class="row"><div><label>Name</label><input id="sfn" autocapitalize="words"></div><div><label>PIN (4–6 numbers)</label><input id="sfp" inputmode="numeric" pattern="[0-9]*" maxlength="6"></div></div>
+    <div class="row"><button class="btn" id="sfsave"></button><button class="btn sec" id="sfdel">Remove access</button></div></details></div>`;
+  const fill = () => { const m = mem.find(x => x.email === $("#sfs").value); $("#sfn").value = m?.name || ""; $("#sfn").disabled = !!m; $("#sfp").value = "";
+    $("#sfsave").textContent = m ? "Change PIN" : "Add staff"; $("#sfdel").style.display = m ? "" : "none"; };
+  $("#sfs").onchange = fill; fill();
+  const again = () => staffCard().then(() => { const d = $("#staffDet"); if (d) d.open = true; });
+  $("#sfsave").onclick = async e => {
+    const btn = e.target, name = $("#sfn").value.trim(), pin = $("#sfp").value.trim(), existing = mem.find(x => x.email === $("#sfs").value);
+    const email = existing ? existing.email : staffEmail(name);
+    if (!email) return fail(btn, "Type the staff name");
+    if (!/^[0-9]{4,6}$/.test(pin)) return fail(btn, "PIN must be 4 to 6 numbers");
+    if (!existing && mem.some(x => x.email === email)) return fail(btn, "That name is already used. Add a last name or number.");
+    btn.disabled = true;
+    try {
+      if (!existing) {
+        // separate client so the owner stays signed in
+        const tmp = supabase.createClient(SB_URL, SB_KEY, { auth: { persistSession: false, autoRefreshToken: false, storageKey: "chb_tmp_signup" } });
+        const r = await tmp.auth.signUp({ email, password: staffPass(pin), options: { data: { name } } });
+        if (r.error && !/registered/i.test(r.error.message)) throw r.error;
+        const r2 = await SB.from("chb_members").insert({ email, role: "staff", name });
+        if (r2.error && !/duplicate/i.test(r2.error.message)) throw r2.error;
+      }
+      const r3 = await SB.rpc("chb_staff_pin", { staff_email: email, pin }); if (r3.error) throw r3.error;
+      toast(existing ? "PIN changed" : `${name} can now sign in`); await again();
+    } catch (err) { fail(btn, err.message || String(err)); } finally { btn.disabled = false; }
+  };
+  $("#sfdel").onclick = async e => { const m = mem.find(x => x.email === $("#sfs").value); if (!m || !confirm(`Remove ${m.name}'s access?`)) return;
+    const r = await SB.from("chb_members").delete().eq("email", m.email); if (r.error) return fail(e.target, r.error.message); toast("Access removed"); await again(); };
 }
 async function initCloud() {
   if (SB_URL.startsWith("https://") && typeof supabase === "undefined") { syncStatus("Offline – saved on phone", "warn"); return render(); }
