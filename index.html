@@ -212,6 +212,7 @@ function vToday() {
     <div class="row"><button class="btn" data-go="prod">+ Production</button><button class="btn sec" data-go="mat">+ Materials in</button><button class="btn sec" data-go="adv">+ Advance</button><button class="btn sec" data-go="exp">+ Expense</button><button class="btn sec" data-go="deliv">+ Delivery</button></div>
   </div>
   ${stockCardHTML()}
+  ${capCardHTML()}
   <div class="card"><h2>Batches</h2>${prod.length ? prod.map(prodItem).join("") : `<p class="mut">None recorded.</p>`}</div>
   ${mats.length ? `<div class="card"><h2>Materials received</h2>${mats.map(matItem).join("")}</div>` : ""}
   ${del.length ? `<div class="card"><h2>Deliveries</h2>${del.map(delivItem).join("")}</div>` : ""}
@@ -461,6 +462,53 @@ function stockCardHTML() {
     <details style="margin-top:8px"><summary class="mut">Details</summary>${more}</details></div>`;
 }
 
+/* ---------- CAPACITY ESTIMATE ----------
+   How many more blocks the sand/aggregate pile can make (cement not counted).
+   Block solid volume = outer size minus 3 cores. Assumed core layout (typical local CHB):
+   4" 400×200×100: 20 mm face shells, 25 mm webs → 3 cores 100×60 mm → 55% solid → 0.0044 m³
+   5" 400×200×125: 25 mm shells → 3 cores 100×75 mm → 55% solid → 0.0055 m³
+   6" 400×200×150: 30 mm shells → 3 cores 100×90 mm → 55% solid → 0.0066 m³
+   Loose aggregate per block = solid volume × factor (compaction + waste, default 1.25). */
+const BLOCK_SOLID = { "4": 0.0044, "5": 0.0055, "6": 0.0066 };
+const EST_DEF = { mix_mainit: 45, mix_pozz: 45, mix_sand: 10, agg_factor: 1.25, bpb_4: 140, bpb_5: 120, bpb_6: 100 };
+function est(k) { const p = DB.prices.find(x => x.id === k); return p && p.value != null ? num(p.value) : EST_DEF[k]; }
+function mixGroup(typeId) { const n = (mtName(typeId) || "").toLowerCase();
+  if (/pozz/.test(n)) return "pozz"; if (/mainit|chicharon|gravel|s1/.test(n)) return "mainit"; return "sand"; }
+const GROUP_NAMES = { mainit: "Mainit / Chicharon", pozz: "Pozzolanic", sand: "Black sand / other sand" };
+function aggPerBlock(size) { return (BLOCK_SOLID[size] || BLOCK_SOLID["4"]) * est("agg_factor"); }
+function itemM3(m) { if (num(m.m3) > 0) return num(m.m3); const ib = DB.trucks.find(t => t.id === "tr_ibeam"); return num(m.qty) * (num(ib?.m3) || 45); }
+function capacity(size) {
+  const ps = piles(), cur = ps[ps.length - 1]; if (!cur) return null;
+  const share = { mainit: est("mix_mainit"), pozz: est("mix_pozz"), sand: est("mix_sand") };
+  const tot = share.mainit + share.pozz + share.sand || 100; Object.keys(share).forEach(g => share[g] /= tot);
+  const have = { mainit: 0, pozz: 0, sand: 0 }; cur.items.forEach(m => have[mixGroup(m.typeId)] += itemM3(m));
+  const usedTotal = DB.production.filter(p => p.date >= cur.start && (!cur.end || p.date < cur.end)).reduce((s, p) => s + num(p.qty) * aggPerBlock(p.size), 0);
+  const left = {}; let blocksLeft = Infinity, limit = "";
+  Object.keys(share).forEach(g => { left[g] = have[g] - usedTotal * share[g];
+    if (share[g] > 0) { const b = Math.max(0, left[g]) / (aggPerBlock(size) * share[g]); if (b < blocksLeft) { blocksLeft = b; limit = g; } } });
+  blocksLeft = Math.floor(isFinite(blocksLeft) ? blocksLeft : 0);
+  const done = cur.blocks, total = done + blocksLeft;
+  return { cur, have, left, share, done, blocksLeft, total, pct: total ? done / total * 100 : 0, limit, usedTotal,
+    totalM3: have.mainit + have.pozz + have.sand, bagsNeeded: Math.ceil(blocksLeft / (est("bpb_" + size) || 140)) };
+}
+function capCardHTML() {
+  const size = capCardHTML.size || "4", c = capacity(size);
+  if (!c) return "";
+  const pct = Math.min(100, c.pct);
+  return `<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><h2 style="margin:0">Blocks left in pile</h2>
+    <select id="capSize" style="width:auto">${SIZES.map(z => `<option value="${z}" ${z === size ? "selected" : ""}>${z}"</option>`).join("")}</select></div>
+    <div style="font-size:30px;font-weight:700;margin-top:8px">${qtyf(c.blocksLeft)} <span class="mut" style="font-size:14px;font-weight:400">${size}" CHB still possible</span></div>
+    <div style="background:var(--chip);border-radius:8px;height:14px;margin:10px 0 6px;overflow:hidden"><div style="background:var(--pri);height:100%;width:${pct}%"></div></div>
+    <div style="display:flex;justify-content:space-between" class="mut"><span><b>${qtyf(c.done)}</b> made (${pct.toFixed(0)}%)</span><span><b>${(100 - pct).toFixed(0)}%</b> left</span></div>
+    <details style="margin-top:8px"><summary class="mut">Details & assumptions</summary>
+      <div class="mut">Pile since ${fmtDate(c.cur.start)}: ${qtyf(c.totalM3)} m³ of aggregate. About ${qtyf(c.total)} ${size}" CHB in total.</div>
+      ${Object.keys(GROUP_NAMES).map(g => `<div class="mut">${GROUP_NAMES[g]} (${Math.round(c.share[g] * 100)}%): ${qtyf(Math.max(0, c.left[g]))} of ${qtyf(c.have[g])} m³ left${g === c.limit ? " · <b>runs out first</b>" : ""}</div>`).join("")}
+      <div class="mut">Cement for the rest: about ${qtyf(c.bagsNeeded)} bags (${est("bpb_" + size)} pcs per bag).</div>
+      <div class="mut" style="margin-top:6px">Estimate only. A ${size}" block (400×200×${{ "4": 100, "5": 125, "6": 150 }[size]} mm, 3 holes) is about ${BLOCK_SOLID[size]} m³ solid. With ×${est("agg_factor")} for compaction and waste, each uses about ${aggPerBlock(size).toFixed(4)} m³ of aggregate. A truckload without a set size counts as 45 m³. Change the mix and factor in Settings.</div>
+    </details></div>`;
+}
+document.addEventListener("change", e => { if (e.target.id === "capSize") { capCardHTML.size = e.target.value; render(); } });
+
 /* ---------- MATERIALS RECEIVED ---------- */
 function matItem(m) {
   return `<details class="item" style="display:block"><summary style="list-style:none;cursor:pointer"><div style="display:flex;justify-content:space-between;gap:8px">
@@ -508,6 +556,7 @@ function vMat() {
     <div id="btot" style="margin-top:10px"></div></details></div>`;
   $("#app").innerHTML = `
   ${stockCardHTML()}
+  ${capCardHTML()}
   <div class="card"><h2>Record a delivery</h2>
     ${types.length ? `<div class="row"><div><label>Date</label><input type="date" id="md" value="${VIEW_DATE}"></div>
     <div><label>Material</label><select id="mt">${types.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join("")}</select></div></div>
@@ -757,6 +806,16 @@ function vSet() {
     <div class="row"><div><label>Name</label><input id="strn"></div><div><label>m³ per full load</label><input id="strm" type="number" inputmode="decimal" min="0" step="any"></div></div>
     <div class="row"><button class="btn" id="strsave">Save</button><button class="btn sec" id="strhide"></button></div>
     <p class="mut">Changing a size doesn't change deliveries already saved.</p></details></div>
+  <div class="card"><details><summary><b>Block estimate</b> <span class="mut">(mix ${est("mix_mainit")}/${est("mix_pozz")}/${est("mix_sand")})</span></summary>
+    <p class="mut">Used for "Blocks left in pile".</p>
+    <div class="row"><div><label>Mainit %</label><input type="number" inputmode="decimal" data-est="mix_mainit" value="${est("mix_mainit")}"></div>
+      <div><label>Pozzolanic %</label><input type="number" inputmode="decimal" data-est="mix_pozz" value="${est("mix_pozz")}"></div>
+      <div><label>Black sand %</label><input type="number" inputmode="decimal" data-est="mix_sand" value="${est("mix_sand")}"></div></div>
+    <div class="row"><div><label>4" per cement bag</label><input type="number" inputmode="decimal" data-est="bpb_4" value="${est("bpb_4")}"></div>
+      <div><label>5" per bag</label><input type="number" inputmode="decimal" data-est="bpb_5" value="${est("bpb_5")}"></div>
+      <div><label>6" per bag</label><input type="number" inputmode="decimal" data-est="bpb_6" value="${est("bpb_6")}"></div></div>
+    <label>Compaction &amp; waste factor</label><input type="number" inputmode="decimal" step="0.05" data-est="agg_factor" value="${est("agg_factor")}">
+    <button class="btn" id="estsave">Save</button></details></div>
   <div id="staffBox"></div>
   <div class="card"><h2>Account &amp; sync</h2>
     ${USER ? `<p>Signed in as <b>${esc(whoAmI())}</b>${ROLE !== "owner" ? ` <span class="ph">${ROLE_NAMES[ROLE]}</span>` : ""}. Records are shared with everyone on your team.</p>
@@ -769,6 +828,8 @@ function vSet() {
     <label>Restore from backup file</label><input type="file" id="bimp" accept=".json,application/json">
   </div>`;
   if ($("#snow")) $("#snow").onclick = () => syncNow();
+  $("#estsave").onclick = () => { document.querySelectorAll("[data-est]").forEach(i => { let p = DB.prices.find(x => x.id === i.dataset.est);
+      if (!p) DB.prices.push(p = { id: i.dataset.est }); p.value = num(i.value); }); save(); toast("Saved"); vSet(); };
   staffCard();
   if ($("#sout")) $("#sout").onclick = async () => { if (!confirm("Sign out? Records stay on this phone and upload again when you sign back in.")) return; await SB.auth.signOut(); USER = null; vLogin(); };
   if ($("#sin")) $("#sin").onclick = () => vLogin();
@@ -847,7 +908,7 @@ async function checkRole() {
 }
 function encMinDate() { return addDays(today(), -1); }
 const RO_HIDE = "[data-del],[data-undo],[data-esave],[data-rateset],[data-delrate],[data-act],[data-go],[data-all],[data-mthide],#saveNote,#snow";
-const ALL_FORMS = "#psave,#asave,#xsave,#dsave,#msave,#bsave,#wadd,#tadd,#radd,#smsave,#strsave";
+const ALL_FORMS = "#estsave,#psave,#asave,#xsave,#dsave,#msave,#bsave,#wadd,#tadd,#radd,#smsave,#strsave";
 function applyRole() {
   if (ROLE === "owner" || ROLE === "supervisor") return;
   const app = $("#app");
