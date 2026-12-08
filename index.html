@@ -283,6 +283,7 @@ function vProd() {
     if (busy(e.target)) return;
     const ids = pickedIds("prod"); const date = $("#pd").value; const qty = num($("#pq").value); const bags = num($("#pb").value);
     if (!date) return fail(e.target, "Pick a date");
+    if (ROLE === "encoder" && date < encMinDate()) return fail(e.target, "You can only add today's or yesterday's work");
     if (qty <= 0) return fail(e.target, "Enter blocks produced");
     if (!ids.length) { $("#pk-prod").classList.add("need"); return fail(e.target, "Tap the name of who made it (the name turns blue)"); }
     if ($("#pr").value === "" || num($("#pr").value) < 0) return fail(e.target, "Enter the pay rate");
@@ -557,6 +558,7 @@ function vMat() {
   if ($("#msave")) $("#msave").onclick = e => {
     if (busy(e.target)) return;
     const qty = num($("#mq").value); if (qty <= 0) return fail(e.target, "Enter the quantity");
+    if (ROLE === "encoder" && ($("#md").value || today()) < encMinDate()) return fail(e.target, "You can only add today's or yesterday's deliveries");
     DB.matDeliveries.push({ id: uid(), ts: Date.now(), date: $("#md").value || today(), typeId: $("#mt").value, qty, unit: $("#mu").value.trim(),
       ...truckInfo(qty), supplier: $("#ms").value.trim(), cost: num($("#mc").value), note: $("#mn").value.trim() });
     save(); toast("Delivery saved"); vMat();
@@ -757,7 +759,7 @@ function vSet() {
     <p class="mut">Changing a size doesn't change deliveries already saved.</p></details></div>
   <div id="staffBox"></div>
   <div class="card"><h2>Account &amp; sync</h2>
-    ${USER ? `<p>Signed in as <b>${esc(whoAmI())}</b>. Records are shared with everyone on your team.</p>
+    ${USER ? `<p>Signed in as <b>${esc(whoAmI())}</b>${ROLE !== "owner" ? ` <span class="ph">${ROLE_NAMES[ROLE]}</span>` : ""}. Records are shared with everyone on your team.</p>
       <div class="row"><button class="btn sec" id="snow">Sync now</button><button class="btn sec" id="sout">Sign out</button></div>`
     : cloudOn() ? `<p class="mut">Not signed in. Records stay on this phone only.</p><button class="btn" id="sin">Sign in</button>` : `<p class="mut">Online sync is not set up in this copy. Records stay on this phone.</p>`}
   </div>
@@ -822,19 +824,50 @@ try { SYNC = JSON.parse(localStorage.getItem(SYNC_KEY)) || {}; } catch (e) { SYN
 SYNC.snap ||= {};
 function saveSync() { try { localStorage.setItem(SYNC_KEY, JSON.stringify(SYNC)); } catch (e) {} }
 function cloudOn() { return SB_URL.startsWith("https://") && typeof supabase !== "undefined"; }
-function syncStatus(t, cls = "") { const el = $("#sync"); if (el) { el.textContent = t; el.className = "sync " + cls; } }
+function syncStatus(t, cls = "") { if (ROLE !== "owner" && /Synced/.test(t)) t = ROLE_NAMES[ROLE] + " · synced"; const el = $("#sync"); if (el) { el.textContent = t; el.className = "sync " + cls; } }
 function localRecords() {
   const out = {};
   SYNC_COLLS.forEach(c => (DB[c] || []).forEach(r => out[c + ":" + r.id] = { coll: c, data: r }));
   Object.entries(DB.notes || {}).forEach(([d, t]) => out["notes:" + d] = { coll: "notes", data: { id: d, text: t } });
   return out;
 }
-function schedulePush() { if (!USER) return; clearTimeout(pushTimer); syncStatus("Saving…"); pushTimer = setTimeout(push, 600); }
+/* Roles: owner and supervisor can do everything; encoder can only ADD production, material deliveries and block deliveries
+   dated today or yesterday; viewer can only look. The database enforces the same rules. */
+const ROLE_NAMES = { viewer: "View only", encoder: "Encoder", supervisor: "Supervisor", owner: "Owner" };
+const ENC_COLLS = ["production", "matDeliveries", "deliveries"];
+let ROLE = "owner", READONLY = false;
+function isStaffLogin(u) { return /@chb\.app$/i.test(u?.email || ""); }
+function setRole(r) { ROLE = r; READONLY = r === "viewer"; document.body.dataset.role = r; applyRole(); }
+async function checkRole() {
+  if (!USER) return setRole("owner");
+  const key = "chb_role_" + USER.email; let cached = ""; try { cached = localStorage.getItem(key) || ""; } catch (e) {}
+  setRole(cached || (isStaffLogin(USER) ? "viewer" : "owner")); // safe default until the server answers
+  try { const { data, error } = await SB.rpc("chb_my_role"); if (!error && ROLE_NAMES[data]) { setRole(data); try { localStorage.setItem(key, data); } catch (e) {} } } catch (e) {}
+  render();
+}
+function encMinDate() { return addDays(today(), -1); }
+const RO_HIDE = "[data-del],[data-undo],[data-esave],[data-rateset],[data-delrate],[data-act],[data-go],[data-all],[data-mthide],#saveNote,#snow";
+const ALL_FORMS = "#psave,#asave,#xsave,#dsave,#msave,#bsave,#wadd,#tadd,#radd,#smsave,#strsave";
+function applyRole() {
+  if (ROLE === "owner" || ROLE === "supervisor") return;
+  const app = $("#app");
+  const keep = ROLE === "encoder" ? { prod: "#psave", mat: "#msave", deliv: "#dsave" }[TAB] : null;
+  app.querySelectorAll(ALL_FORMS).forEach(b => { if (keep && b.matches(keep)) return; const c = b.closest(".card"); if (c) c.style.display = "none"; });
+  app.querySelectorAll(RO_HIDE).forEach(el => el.style.display = "none");
+  app.querySelectorAll("#bimp").forEach(el => { el.style.display = "none"; if (el.previousElementSibling) el.previousElementSibling.style.display = "none"; });
+  if (ROLE === "viewer") app.querySelectorAll("input,select,textarea").forEach(el => { if (!["vd", "rf", "rt", "pu"].includes(el.id) && el.type !== "file") el.disabled = true; });
+  else { ["#pr", "#dl"].forEach(sel => { const x = app.querySelector(sel); if (x) x.disabled = true; }); } // encoder can't change pay rates
+  if (ROLE === "encoder") ["#pd", "#md", "#dd"].forEach(sel => { const d = app.querySelector(sel); if (d) { d.min = encMinDate(); d.max = today(); if (d.value < d.min) d.value = today(); } });
+}
+function encoderMayPush(r) { return !r.deleted && ENC_COLLS.includes(r.coll) && !r.data?.opening && !SYNC.snap[r.id] && (r.data?.date || "") >= encMinDate(); }
+new MutationObserver(() => applyRole()).observe(document.getElementById("app"), { childList: true });
+function schedulePush() { if (!USER || READONLY) return; clearTimeout(pushTimer); syncStatus("Saving…"); pushTimer = setTimeout(push, 600); }
 async function push() {
   if (!USER || syncing) { if (USER) pushTimer = setTimeout(push, 1500); return; }
   const recs = localRecords(), rows = [];
   for (const [k, v] of Object.entries(recs)) { if (SYNC.snap[k] !== JSON.stringify(v.data)) rows.push({ id: k, coll: v.coll, data: v.data, deleted: false }); }
   for (const k of Object.keys(SYNC.snap)) if (!recs[k]) rows.push({ id: k, coll: k.split(":")[0], data: null, deleted: true });
+  if (ROLE === "encoder") { const ok = rows.filter(encoderMayPush); rows.length = 0; rows.push(...ok); }
   if (!rows.length) return syncStatus("Synced ✓", "ok");
   syncing = true;
   try {
@@ -955,22 +988,25 @@ function vLogin(msg = "", mode) {
 async function staffCard() {
   const box = $("#staffBox"); if (!box || !USER) return;
   const { data: isOwner } = await SB.rpc("chb_is_owner"); if (!isOwner) return;
-  const { data: mem, error } = await SB.from("chb_members").select("email,name,role").eq("role", "staff").order("name");
+  const { data: mem, error } = await SB.from("chb_members").select("email,name,role").neq("role", "owner").order("name");
   if (error) return;
   box.innerHTML = `<div class="card"><details id="staffDet"><summary><b>Staff logins</b> <span class="mut">(${mem.length})</span></summary>
     <p class="mut">Staff sign in with their name and a PIN, no email needed.</p>
-    <label>Choose</label><select id="sfs">${mem.map(m => `<option value="${esc(m.email)}">${esc(m.name || m.email)}</option>`).join("")}<option value="new">+ Add staff</option></select>
-    <div class="row"><div><label>Name</label><input id="sfn" autocapitalize="words"></div><div><label>PIN (4–6 numbers)</label><input id="sfp" inputmode="numeric" pattern="[0-9]*" maxlength="6"></div></div>
+    <label>Choose</label><select id="sfs">${mem.map(m => `<option value="${esc(m.email)}">${esc(m.name || m.email)} · ${ROLE_NAMES[m.role === "staff" ? "viewer" : m.role] || m.role}</option>`).join("")}<option value="new">+ Add staff</option></select>
+    <label>Access</label><select id="sfr"><option value="viewer">View only</option><option value="encoder">Encoder: adds today's production and deliveries</option><option value="supervisor">Supervisor: adds and edits everything</option></select>
+    <div class="row"><div><label>Name</label><input id="sfn" autocapitalize="words"></div><div><label>PIN (4–6 numbers)</label><input id="sfp" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="leave blank to keep"></div></div>
     <div class="row"><button class="btn" id="sfsave"></button><button class="btn sec" id="sfdel">Remove access</button></div></details></div>`;
   const fill = () => { const m = mem.find(x => x.email === $("#sfs").value); $("#sfn").value = m?.name || ""; $("#sfn").disabled = !!m; $("#sfp").value = "";
-    $("#sfsave").textContent = m ? "Change PIN" : "Add staff"; $("#sfdel").style.display = m ? "" : "none"; };
+    $("#sfr").value = m ? (m.role === "staff" ? "viewer" : m.role) : "viewer"; $("#sfp").placeholder = m ? "leave blank to keep" : "";
+    $("#sfsave").textContent = m ? "Save" : "Add staff"; $("#sfdel").style.display = m ? "" : "none"; };
   $("#sfs").onchange = fill; fill();
   const again = () => staffCard().then(() => { const d = $("#staffDet"); if (d) d.open = true; });
   $("#sfsave").onclick = async e => {
     const btn = e.target, name = $("#sfn").value.trim(), pin = $("#sfp").value.trim(), existing = mem.find(x => x.email === $("#sfs").value);
     const email = existing ? existing.email : staffEmail(name);
     if (!email) return fail(btn, "Type the staff name");
-    if (!/^[0-9]{4,6}$/.test(pin)) return fail(btn, "PIN must be 4 to 6 numbers");
+    if (!(existing && pin === "") && !/^[0-9]{4,6}$/.test(pin)) return fail(btn, "PIN must be 4 to 6 numbers");
+    const role = $("#sfr").value;
     if (!existing && mem.some(x => x.email === email)) return fail(btn, "That name is already used. Add a last name or number.");
     btn.disabled = true;
     try {
@@ -979,11 +1015,12 @@ async function staffCard() {
         const tmp = supabase.createClient(SB_URL, SB_KEY, { auth: { persistSession: false, autoRefreshToken: false, storageKey: "chb_tmp_signup" } });
         const r = await tmp.auth.signUp({ email, password: staffPass(pin), options: { data: { name } } });
         if (r.error && !/registered/i.test(r.error.message)) throw r.error;
-        const r2 = await SB.from("chb_members").insert({ email, role: "staff", name });
+        const r2 = await SB.from("chb_members").insert({ email, role, name });
         if (r2.error && !/duplicate/i.test(r2.error.message)) throw r2.error;
       }
-      const r3 = await SB.rpc("chb_staff_pin", { staff_email: email, pin }); if (r3.error) throw r3.error;
-      toast(existing ? "PIN changed" : `${name} can now sign in`); await again();
+      if (existing && existing.role !== role) { const r4 = await SB.from("chb_members").update({ role }).eq("email", email); if (r4.error) throw r4.error; }
+      if (pin) { const r3 = await SB.rpc("chb_staff_pin", { staff_email: email, pin }); if (r3.error) throw r3.error; }
+      toast(existing ? "Saved" : `${name} can now sign in`); await again();
     } catch (err) { fail(btn, err.message || String(err)); } finally { btn.disabled = false; }
   };
   $("#sfdel").onclick = async e => { const m = mem.find(x => x.email === $("#sfs").value); if (!m || !confirm(`Remove ${m.name}'s access?`)) return;
@@ -994,12 +1031,12 @@ async function initCloud() {
   if (!cloudOn()) { syncStatus("This phone only"); return render(); }
   SB = supabase.createClient(SB_URL, SB_KEY);
   SB.auth.onAuthStateChange((ev, session) => {
-    const was = USER?.id; USER = session?.user || null;
+    const was = USER?.id; USER = session?.user || null; if (USER?.id !== was) checkRole();
     if (USER && USER.id !== was) { syncStatus("Syncing…"); setTimeout(() => { render(); syncNow(); }, 0); }
     if (!USER) { syncStatus("Not signed in", "warn"); }
   });
   const { data } = await SB.auth.getSession();
-  USER = data.session?.user || null;
+  USER = data.session?.user || null; await checkRole();
   if (USER) { syncStatus("Syncing…"); render(); syncNow(); }
   else if (sessionStorage.getItem("chb_offline")) { syncStatus("Not signed in", "warn"); render(); }
   else { syncStatus("Not signed in", "warn"); vLogin(); }
